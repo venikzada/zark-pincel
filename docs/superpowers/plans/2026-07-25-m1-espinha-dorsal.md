@@ -759,6 +759,7 @@ describe('setDeclValue', () => {
     const ed = new Editor(ctx)
     ed.setDeclValue(findRule(ctx, '.titulo')!, 'color', 'var(--lava)')
     expect(ed.toString()).toContain('color: var(--lava);')
+    reparse(ed.toString())
   })
 })
 
