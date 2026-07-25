@@ -399,7 +399,9 @@ describe('semântica de offset do postcss (teste de caracterização)', () => {
   const root = postcss.parse(css)
 
   it('end.offset é EXCLUSIVO — slice(start, end) devolve o nó exato', () => {
-    const decl = root.first!.first!
+    // `root.first` é ChildNode (pode ser Comment_, que não tem .first) — estreitar
+    // o tipo é necessário sob `strict`. A asserção abaixo não muda.
+    const decl = (root.first as postcss.Rule).first!
     expect(css.slice(decl.source!.start!.offset, decl.source!.end!.offset)).toBe('color: red;')
   })
 
