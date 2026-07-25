@@ -1,0 +1,585 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0c0b0a">
+  <meta name="description" content="Gerador de prompts pra ensaio fotográfico que lê a luz da sua foto de referência como um fotógrafo e te entrega o prompt pronto pra Nano Banana (Gemini) e ChatGPT. Por ZARK.">
+  <meta name="keywords" content="gerador de prompt, ensaio fotografico IA, Nano Banana, Gemini, ChatGPT prompt, prompt fotografia, ZARK">
+  <meta name="author" content="ZARK">
+  <meta name="robots" content="index, follow">
+  <title>ZARK Ensaios · Gerador de prompts que lê a luz</title>
+
+  <link rel="icon" type="image/png" href="favicon.png">
+  <link rel="apple-touch-icon" href="favicon.png">
+
+  <meta property="og:type" content="website">
+  <meta property="og:locale" content="pt_BR">
+  <meta property="og:title" content="ZARK Ensaios · Gerador de prompts que lê a luz">
+  <meta property="og:description" content="Manda a foto de referência. A ferramenta lê a luz, a lente e o clima como um fotógrafo, e te devolve o prompt pronto pra Nano Banana e ChatGPT.">
+  <meta property="og:image" content="favicon.png">
+
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+
+  <style>
+    :root {
+      --lava: #F56F10;
+      --lava-dark: #D45A0D;
+      --lava-soft: rgba(245,111,16,0.12);
+      --bg: #0c0b0a;
+      --bg-2: #141210;
+      --card: #16130f;
+      --ink: #f6f2ec;
+      --ink-dim: #a39c91;
+      --ink-faint: #6d675e;
+      --line: rgba(246,242,236,0.09);
+      --line-strong: rgba(246,242,236,0.16);
+      --font-display: 'Space Grotesk', sans-serif;
+      --font-body: 'Inter', sans-serif;
+      --font-mono: 'JetBrains Mono', monospace;
+    }
+
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+
+    html { scroll-behavior: smooth; }
+
+    body {
+      background: var(--bg);
+      color: var(--ink);
+      font-family: var(--font-body);
+      line-height: 1.6;
+      -webkit-font-smoothing: antialiased;
+      overflow-x: hidden;
+      position: relative;
+    }
+
+    /* Atmosfera: gradient mesh + grain */
+    body::before {
+      content: '';
+      position: fixed;
+      inset: 0;
+      z-index: 0;
+      pointer-events: none;
+      background:
+        radial-gradient(60% 50% at 78% -5%, rgba(245,111,16,0.16), transparent 60%),
+        radial-gradient(50% 45% at 10% 8%, rgba(245,111,16,0.07), transparent 55%),
+        radial-gradient(70% 60% at 50% 110%, rgba(245,111,16,0.10), transparent 60%);
+    }
+    body::after {
+      content: '';
+      position: fixed;
+      inset: 0;
+      z-index: 0;
+      pointer-events: none;
+      opacity: 0.05;
+      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='200' height='200'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+    }
+
+    .wrap { position: relative; z-index: 1; }
+    .container { max-width: 1080px; margin: 0 auto; padding: 0 28px; }
+
+    /* Eyebrow numerado */
+    .eyebrow {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      letter-spacing: 0.18em;
+      text-transform: uppercase;
+      color: var(--lava);
+      margin-bottom: 22px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .eyebrow::before {
+      content: '';
+      width: 26px;
+      height: 1px;
+      background: var(--lava);
+      display: inline-block;
+    }
+
+    /* Header */
+    header {
+      position: sticky;
+      top: 0;
+      z-index: 50;
+      backdrop-filter: blur(14px);
+      background: rgba(12,11,10,0.66);
+      border-bottom: 1px solid var(--line);
+    }
+    .nav {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      height: 64px;
+    }
+    .nav-logo { height: 22px; width: auto; display: block; }
+    .nav-links { display: flex; align-items: center; gap: 28px; }
+    .nav-links a {
+      color: var(--ink-dim);
+      text-decoration: none;
+      font-size: 14px;
+      font-weight: 500;
+      transition: color 200ms ease;
+    }
+    .nav-links a:hover { color: var(--ink); }
+    .nav-cta { display: inline-flex; }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 9px;
+      font-family: var(--font-body);
+      font-weight: 600;
+      font-size: 15px;
+      padding: 13px 22px;
+      border-radius: 6px;
+      border: 1px solid transparent;
+      cursor: pointer;
+      text-decoration: none;
+      transition: transform 180ms ease, background 200ms ease, box-shadow 200ms ease;
+      white-space: nowrap;
+    }
+    .btn-primary {
+      background: var(--lava);
+      color: #140d05;
+      box-shadow: 0 8px 30px rgba(245,111,16,0.28);
+    }
+    .btn-primary:hover { background: var(--lava-dark); transform: translateY(-2px); }
+    .btn-ghost {
+      background: transparent;
+      color: var(--ink);
+      border-color: var(--line-strong);
+    }
+    .btn-ghost:hover { border-color: var(--lava); color: var(--lava); }
+    .btn-sm { padding: 9px 16px; font-size: 13.5px; }
+
+    /* Hero */
+    .hero { padding: 96px 0 84px; }
+    .hero h1 {
+      font-family: var(--font-display);
+      font-weight: 600;
+      font-size: clamp(2.6rem, 7vw, 5.4rem);
+      line-height: 0.98;
+      letter-spacing: -0.03em;
+      max-width: 16ch;
+      margin-bottom: 28px;
+    }
+    .hero h1 em {
+      font-style: italic;
+      color: var(--lava);
+      font-weight: 500;
+    }
+    .hero-sub {
+      font-size: clamp(1.05rem, 2vw, 1.32rem);
+      color: var(--ink-dim);
+      max-width: 56ch;
+      line-height: 1.55;
+      margin-bottom: 38px;
+    }
+    .hero-actions { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; }
+    .hero-engines {
+      margin-top: 40px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 14px;
+      font-family: var(--font-mono);
+      font-size: 12.5px;
+      color: var(--ink-faint);
+      letter-spacing: 0.04em;
+    }
+    .engine-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 7px 14px;
+      border: 1px solid var(--line-strong);
+      border-radius: 999px;
+      color: var(--ink);
+      background: rgba(255,255,255,0.02);
+    }
+    .engine-pill b { color: var(--lava); font-weight: 500; }
+
+    /* Section base */
+    section { padding: 70px 0; position: relative; }
+    .section-title {
+      font-family: var(--font-display);
+      font-weight: 600;
+      font-size: clamp(1.9rem, 4vw, 3.1rem);
+      line-height: 1.04;
+      letter-spacing: -0.025em;
+      max-width: 20ch;
+      margin-bottom: 20px;
+    }
+    .section-title em { font-style: italic; color: var(--lava); font-weight: 500; }
+    .section-lead { color: var(--ink-dim); font-size: 1.08rem; max-width: 60ch; }
+
+    /* Problem */
+    .problem { border-top: 1px solid var(--line); }
+    .problem-grid {
+      margin-top: 44px;
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 18px;
+    }
+    .compare {
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      padding: 26px;
+      background: var(--card);
+    }
+    .compare.bad { border-color: rgba(239,68,68,0.22); }
+    .compare.good { border-color: rgba(245,111,16,0.3); background: linear-gradient(180deg, rgba(245,111,16,0.06), var(--card)); }
+    .compare-tag {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      letter-spacing: 0.14em;
+      text-transform: uppercase;
+      margin-bottom: 14px;
+    }
+    .compare.bad .compare-tag { color: #ef6b6b; }
+    .compare.good .compare-tag { color: var(--lava); }
+    .compare-prompt {
+      font-family: var(--font-mono);
+      font-size: 13px;
+      line-height: 1.65;
+      color: var(--ink-dim);
+    }
+    .compare.good .compare-prompt { color: var(--ink); }
+    .compare-prompt b { color: var(--lava); font-weight: 500; }
+
+    /* Cards grid (diferencial / modos) */
+    .cards {
+      margin-top: 48px;
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 16px;
+    }
+    .card {
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      padding: 28px;
+      background: var(--card);
+      transition: border-color 220ms ease, transform 220ms ease;
+    }
+    .card:hover { border-color: var(--line-strong); transform: translateY(-3px); }
+    .card-num {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      color: var(--lava);
+      letter-spacing: 0.1em;
+      margin-bottom: 16px;
+    }
+    .card h3 {
+      font-family: var(--font-display);
+      font-weight: 600;
+      font-size: 1.32rem;
+      letter-spacing: -0.01em;
+      margin-bottom: 10px;
+    }
+    .card p { color: var(--ink-dim); font-size: 0.97rem; line-height: 1.6; }
+
+    /* Steps */
+    .steps { counter-reset: step; margin-top: 48px; display: flex; flex-direction: column; gap: 2px; }
+    .step {
+      display: grid;
+      grid-template-columns: 88px 1fr;
+      gap: 24px;
+      padding: 26px 0;
+      border-top: 1px solid var(--line);
+      align-items: start;
+    }
+    .step:last-child { border-bottom: 1px solid var(--line); }
+    .step-n {
+      font-family: var(--font-display);
+      font-weight: 600;
+      font-size: 2.6rem;
+      line-height: 1;
+      color: var(--lava);
+      letter-spacing: -0.03em;
+    }
+    .step h3 {
+      font-family: var(--font-display);
+      font-weight: 600;
+      font-size: 1.32rem;
+      margin-bottom: 8px;
+      letter-spacing: -0.01em;
+    }
+    .step p { color: var(--ink-dim); font-size: 1rem; max-width: 60ch; }
+
+    /* Nichos */
+    .nichos { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 36px; }
+    .nicho-chip {
+      font-family: var(--font-mono);
+      font-size: 13px;
+      padding: 9px 16px;
+      border: 1px solid var(--line-strong);
+      border-radius: 999px;
+      color: var(--ink-dim);
+      transition: all 200ms ease;
+    }
+    .nicho-chip:hover { color: var(--lava); border-color: var(--lava); }
+
+    /* Final CTA */
+    .cta-band {
+      margin: 40px 0 0;
+      border-radius: 16px;
+      background: linear-gradient(135deg, var(--lava), var(--lava-dark));
+      padding: clamp(40px, 6vw, 72px);
+      text-align: center;
+      position: relative;
+      overflow: hidden;
+    }
+    .cta-band h2 {
+      font-family: var(--font-display);
+      font-weight: 600;
+      font-size: clamp(1.8rem, 4.4vw, 3rem);
+      line-height: 1.02;
+      letter-spacing: -0.025em;
+      color: #140d05;
+      max-width: 18ch;
+      margin: 0 auto 14px;
+    }
+    .cta-band p { color: rgba(20,13,5,0.74); font-size: 1.1rem; margin-bottom: 30px; font-weight: 500; }
+    .cta-band .btn-dark {
+      background: #140d05;
+      color: var(--lava);
+      box-shadow: 0 10px 30px rgba(0,0,0,0.25);
+    }
+    .cta-band .btn-dark:hover { background: #000; transform: translateY(-2px); }
+
+    /* Footer */
+    footer {
+      border-top: 1px solid var(--line);
+      padding: 44px 0 56px;
+      margin-top: 70px;
+    }
+    .footer-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 18px; }
+    .footer-logo { height: 20px; width: auto; opacity: 0.9; }
+    .footer-note { font-size: 13px; color: var(--ink-faint); font-family: var(--font-mono); letter-spacing: 0.03em; }
+
+    /* Reveal */
+    .reveal { opacity: 0; transform: translateY(22px); transition: opacity 700ms ease, transform 700ms ease; }
+    .reveal.in { opacity: 1; transform: none; }
+
+    @media (max-width: 760px) {
+      .nav-links { display: none; }
+      .problem-grid, .cards { grid-template-columns: 1fr; }
+      .step { grid-template-columns: 60px 1fr; gap: 16px; }
+      .step-n { font-size: 2rem; }
+      .hero { padding: 64px 0 56px; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .reveal { opacity: 1; transform: none; transition: none; }
+      html { scroll-behavior: auto; }
+    }
+  </style>
+</head>
+<body>
+<div class="wrap">
+
+  <!-- HEADER -->
+  <header>
+    <div class="container nav">
+      <img src="logo-zark-branco.png" alt="ZARK" class="nav-logo">
+      <nav class="nav-links">
+        <a href="#problema">O problema</a>
+        <a href="#diferencial">Diferencial</a>
+        <a href="#como-funciona">Como funciona</a>
+        <a href="#modos">Modos</a>
+      </nav>
+      <a class="btn btn-primary btn-sm nav-cta" data-cta>Acessar o gerador</a>
+    </div>
+  </header>
+
+  <!-- HERO -->
+  <section class="hero">
+    <div class="container">
+      <div class="eyebrow">01 / Gerador de prompt</div>
+      <h1>Prompts de ensaio que a IA <em>entende de verdade</em>.</h1>
+      <p class="hero-sub">Você manda uma foto de referência. O gerador lê a luz, a lente e o clima como um fotógrafo faria, e te devolve o prompt pronto pra colar no Nano Banana ou no ChatGPT. Pra recriar uma referência ou criar uma imagem do zero.</p>
+      <div class="hero-actions">
+        <a class="btn btn-primary" data-cta>Acessar o gerador</a>
+        <a class="btn btn-ghost" href="#como-funciona">Ver como funciona</a>
+      </div>
+      <div class="hero-engines">
+        <span>Otimizado para</span>
+        <span class="engine-pill"><b>Nano Banana</b> Gemini</span>
+        <span class="engine-pill"><b>ChatGPT</b> GPT-4o</span>
+      </div>
+    </div>
+  </section>
+
+  <!-- PROBLEMA -->
+  <section class="problem" id="problema">
+    <div class="container">
+      <div class="eyebrow reveal">02 / O problema</div>
+      <h2 class="section-title reveal">Prompt genérico gera <em>foto genérica</em>.</h2>
+      <p class="section-lead reveal">A maioria dos prompts descreve roupa e cenário, mas ignora o que realmente faz uma foto parecer profissional: a luz. Sem a direção da luz, o padrão no rosto e o contraste, a IA devolve aquele resultado plástico de sempre.</p>
+      <div class="problem-grid">
+        <div class="compare bad reveal">
+          <div class="compare-tag">Prompt comum</div>
+          <div class="compare-prompt">"Foto profissional de um homem de terno em um escritório, boa iluminação, alta qualidade, realista."</div>
+        </div>
+        <div class="compare good reveal">
+          <div class="compare-tag">Prompt do gerador</div>
+          <div class="compare-prompt">"...iluminado com <b>key Rembrandt</b> vinda da câmera-esquerda a 45°, softbox médio com transição suave, fill baixo (razão 4:1), temperatura quente de 3400K contra ambiente frio da janela, <b>rim light</b> separando o ombro do fundo escuro, catchlight às 10 horas nos olhos..."</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- DIFERENCIAL -->
+  <section id="diferencial">
+    <div class="container">
+      <div class="eyebrow reveal">03 / O diferencial</div>
+      <h2 class="section-title reveal">Ele enxerga a luz que <em>você não descreveria</em>.</h2>
+      <p class="section-lead reveal">O gerador analisa a foto como um diretor de fotografia: lê os indícios que entregam o setup real e traduz tudo em linguagem técnica que a IA reproduz com fidelidade.</p>
+      <div class="cards">
+        <div class="card reveal">
+          <div class="card-num">A</div>
+          <h3>Direção e padrão da luz</h3>
+          <p>Lê de onde vem a key pela posição do catchlight e das sombras. Nomeia o padrão no rosto: Rembrandt, loop, split ou butterfly.</p>
+        </div>
+        <div class="card reveal">
+          <div class="card-num">B</div>
+          <h3>Contraste e cor</h3>
+          <p>Estima a razão entre luz e sombra, identifica a temperatura de cor e as misturas (key quente com ambiente frio, por exemplo).</p>
+        </div>
+        <div class="card reveal">
+          <div class="card-num">C</div>
+          <h3>Câmera, lente e abertura</h3>
+          <p>Infere a câmera e a lente pela profundidade de campo e pelo desfoque, define abertura, ângulo e enquadramento.</p>
+        </div>
+        <div class="card reveal">
+          <div class="card-num">D</div>
+          <h3>Formato certo por IA</h3>
+          <p>O Nano Banana entende cena narrada. O ChatGPT entende parágrafo descritivo. O gerador escreve no formato que cada um reproduz melhor.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- COMO FUNCIONA -->
+  <section id="como-funciona">
+    <div class="container">
+      <div class="eyebrow reveal">04 / Como funciona</div>
+      <h2 class="section-title reveal">Da referência ao prompt em <em>quatro passos</em>.</h2>
+      <div class="steps">
+        <div class="step reveal">
+          <div class="step-n">01</div>
+          <div>
+            <h3>Escolha a engine</h3>
+            <p>Nano Banana (Gemini) ou ChatGPT (GPT-4o). Cada uma recebe o prompt no formato que entende melhor.</p>
+          </div>
+        </div>
+        <div class="step reveal">
+          <div class="step-n">02</div>
+          <div>
+            <h3>Suba a foto de referência</h3>
+            <p>Um ensaio que você quer recriar ou uma vibe que te inspira. Pode pedir ajustes (trocar a roupa, mudar o cenário, manter a pose).</p>
+          </div>
+        </div>
+        <div class="step reveal">
+          <div class="step-n">03</div>
+          <div>
+            <h3>A ferramenta lê a cena</h3>
+            <p>Direção da luz, padrão no rosto, lente, abertura, contraste, temperatura de cor, pose e texturas. Tudo em linguagem de fotógrafo.</p>
+          </div>
+        </div>
+        <div class="step reveal">
+          <div class="step-n">04</div>
+          <div>
+            <h3>Copie o prompt e gere</h3>
+            <p>Vem em inglês (pra colar) e português (pra você entender e ajustar). Cola no seu gerador e recria a imagem com fidelidade.</p>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- MODOS -->
+  <section id="modos">
+    <div class="container">
+      <div class="eyebrow reveal">05 / Três modos</div>
+      <h2 class="section-title reveal">Um prompt fiel, cinco variações ou um ensaio <em>do zero</em>.</h2>
+      <div class="cards">
+        <div class="card reveal">
+          <div class="card-num">Espelho</div>
+          <h3>Replica a referência</h3>
+          <p>Uma foto vira um prompt fiel ao DNA visual dela. Ideal pra recriar um ensaio que você já gostou.</p>
+        </div>
+        <div class="card reveal">
+          <div class="card-num">Nicho</div>
+          <h3>Cinco variações</h3>
+          <p>Uma foto mais o seu nicho viram cinco prompts adaptados: estúdio, ambiente, close, ação e lifestyle.</p>
+        </div>
+        <div class="card reveal">
+          <div class="card-num">Briefing</div>
+          <h3>Cria do zero</h3>
+          <p>Um formulário detecta o arquétipo do cliente e monta o ensaio sem precisar de foto de referência.</p>
+        </div>
+        <div class="card reveal">
+          <div class="card-num">Pra quem</div>
+          <h3>Quem cria imagem</h3>
+          <p>Social media, criadores de conteúdo, agências e profissionais montando presença sem depender de estúdio.</p>
+          <div class="nichos">
+            <span class="nicho-chip">Médicos</span>
+            <span class="nicho-chip">Advogados</span>
+            <span class="nicho-chip">Personal</span>
+            <span class="nicho-chip">Chef</span>
+            <span class="nicho-chip">Coach</span>
+            <span class="nicho-chip">Beleza</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- CTA FINAL -->
+  <section style="padding-top:20px">
+    <div class="container">
+      <div class="cta-band reveal">
+        <h2>Comece a gerar prompts que pegam a luz.</h2>
+        <p>Manda a referência, copia o prompt, recria a imagem.</p>
+        <a class="btn btn-dark" data-cta>Acessar o gerador</a>
+      </div>
+    </div>
+  </section>
+
+  <!-- FOOTER -->
+  <footer>
+    <div class="container footer-row">
+      <img src="logo-zark-branco.png" alt="ZARK" class="footer-logo">
+      <span class="footer-note" id="footerYear">ZARK · Ferramentas de IA pra quem cria</span>
+    </div>
+  </footer>
+
+</div>
+
+<script>
+  // ── CONFIG ──
+  // Troque CTA_URL pelo link de compra/acesso ou WhatsApp da ZARK quando tiver.
+  // Por padrão aponta pro próprio gerador.
+  const CTA_URL = 'https://zark-ensaios.vercel.app';
+
+  document.querySelectorAll('[data-cta]').forEach(el => {
+    el.setAttribute('href', CTA_URL);
+    el.setAttribute('target', '_blank');
+    el.setAttribute('rel', 'noopener');
+  });
+
+  document.getElementById('footerYear').textContent =
+    'ZARK · Ferramentas de IA pra quem cria · ' + new Date().getFullYear();
+
+  // Reveal on scroll
+  const io = new IntersectionObserver((entries) => {
+    entries.forEach(e => { if (e.isIntersecting) { e.target.classList.add('in'); io.unobserve(e.target); } });
+  }, { threshold: 0.12 });
+  document.querySelectorAll('.reveal').forEach(el => io.observe(el));
+</script>
+</body>
+</html>
