@@ -15,12 +15,24 @@ export function selecionavel(el: Element): { ok: true } | { ok: false; motivo: s
 }
 
 /** Se o candidato ocupa mais de 40% do viewport, ele é container: desce para o filho. */
-export function escolherAlvo(el: Element, viewportArea: number): Element {
+export function escolherAlvo(el: Element, viewportArea: number, ponto?: { x: number; y: number }): Element {
   let atual = el
   for (let i = 0; i < 4; i++) {
     const r = atual.getBoundingClientRect()
     if (r.width * r.height <= viewportArea * 0.4) break
-    const filho = [...atual.children].find(c => c.hasAttribute('data-zk-id'))
+
+    const carimbados = [...atual.children].filter(c => c.hasAttribute('data-zk-id'))
+    if (carimbados.length === 0) break
+
+    // Desce só para o filho SOB O CURSOR. Sem ponto, ou sem filho no ponto,
+    // para no atual — pegar um irmão arbitrário selecionaria o elemento errado.
+    const filho = ponto
+      ? carimbados.find(c => {
+          const b = c.getBoundingClientRect()
+          return ponto.x >= b.left && ponto.x <= b.right && ponto.y >= b.top && ponto.y <= b.bottom
+        })
+      : undefined
+
     if (!filho) break
     atual = filho
   }
@@ -68,7 +80,7 @@ export function montarOverlay(root: ShadowRoot, enviar: (m: unknown) => void): v
   document.addEventListener('mousemove', e => {
     const sob = document.elementFromPoint(e.clientX, e.clientY)
     if (!sob || root.contains(sob)) return
-    const el = escolherAlvo(sob, window.innerWidth * window.innerHeight)
+    const el = escolherAlvo(sob, window.innerWidth * window.innerHeight, { x: e.clientX, y: e.clientY })
     const r = el.getBoundingClientRect()
     Object.assign(contorno.style, {
       display: 'block', top: `${r.top}px`, left: `${r.left}px`,
@@ -82,7 +94,7 @@ export function montarOverlay(root: ShadowRoot, enviar: (m: unknown) => void): v
     e.preventDefault()
     e.stopPropagation()
 
-    const el = escolherAlvo(sob, window.innerWidth * window.innerHeight)
+    const el = escolherAlvo(sob, window.innerWidth * window.innerHeight, { x: e.clientX, y: e.clientY })
     const pode = selecionavel(el)
     if (!pode.ok) {
       painel.innerHTML = `<span class="aviso">${pode.motivo}</span>`
