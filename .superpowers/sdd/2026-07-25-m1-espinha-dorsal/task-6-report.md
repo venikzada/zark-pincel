@@ -290,3 +290,91 @@ Cobertura crítica: `mobile-first` sem âncora **não tinha teste**, era exatame
 
 ### Status final
 ✅ **APPROVED** — 36/36 testes passando, typecheck limpo, sem violações de compliance, indentação corrigida, cobertura mobile-first completada.
+
+---
+
+## Quarta Correção: Testes de indentação com método robusto
+
+### ACHADO 4 (Important): Indentação hardcoded, teste tautológico
+**Status:** ✅ CORRIGIDO
+
+**Problema:** Os dois testes novos de indentação tinham falhas de método:
+
+1. **Hardcoded na mão:** Regex com 4 espaços literais:
+   ```ts
+   out.match(/^    @media \(max-width: 1200px\)/m)
+   ```
+   O número foi copiado do fixture. Viola a instrução: "extrair e comparar, sem escrever o número".
+
+2. **Teste (b) tautológico:** Após casar com regex que força 4 espaços:
+   ```ts
+   line200Match![0].match(/^ */)  // Retorna "    " sempre
+   ```
+   A regex EXTERNA já garante 4 espaços, então a comparação interna não prova nada. Se alguém reindentar o fixture para 2 espaços, o regex não caçava mais o match (fail) OU o regex falhava mas o `not.toBeNull()` cobria.
+
+**Correção aplicada:** Helper `indentDe(texto, header)` que:
+- Escapa caracteres especiais no `header`
+- Cria regex genérica: `^([ \t]*)${header}` (captura indentação sem impor quantidade)
+- Retorna grupo capturado (a indentação real)
+
+```ts
+function indentDe(texto: string, header: string): string {
+  const escaped = header.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const m = new RegExp(`^([ \\t]*)${escaped}`, 'm').exec(texto)
+  expect(m, `não achei a linha de ${header}`).not.toBeNull()
+  return m![1]!
+}
+```
+
+**Testes corrigidos:**
+- (a) Desktop-first: `expect(indentDe(out, '@media (max-width: 1200px)')).toBe(indentDe(out, '@media (max-width: 900px)'))`
+- (b) Mobile-first: `expect(indentDe(out, '@media (min-width: 200px)')).toBe(indentDe(out, '@media (min-width: 600px)'))`
+
+**Validação da correção:**
+
+Reversão temporária para a versão bugada em `appendRight`:
+```bash
+this.ms.appendRight(..., `${bloco.slice(1)}\n${ind}`)  # indentação dobrada
+```
+
+Resultado com bug:
+```
+ × ensureMedia > bloco novo sem âncora (desktop-first) tem indentação correta
+   → expected '        ' to be '    '  # 8 espaços vs 4
+ × ensureMedia > bloco novo sem âncora (mobile-first) tem indentação correta
+   → expected '        ' to be '    '  # 8 espaços vs 4
+```
+
+Os testes **falharam corretamente**, provando que detectam a indentação dobrada. Depois restaurada a versão correta e os testes passaram.
+
+**Benefício:** Se alguém reindentar o fixture para 2, 6, ou qualquer outro número de espaços, os testes continuam válidos — ambos capturam a indentação real e comparam igualdade.
+
+### Limpeza do comentário
+
+Atualizado comentário em `ensureMedia` ramo `else`:
+- Removeu menção a `bloco.slice(1)` (já não existe)
+- Descreveu o motivo: offset de inserção já vem depois do whitespace pré-existente
+- Explicou o repositionamento: `\n${ind}` no final
+
+### Verificações finais
+
+| Comando | Resultado |
+|---------|-----------|
+| `npx vitest run test/server/apply-media.test.ts` | ✓ 7 tests passed |
+| `npm run typecheck` | Clean |
+| `npm test` | Tests 36 passed |
+| Compliance | Clean (sem any/ts-ignore/ts-expect-error) |
+| Reversão bug test | ✓ 2 testes falharam com bug (8 vs 4 espaços) |
+
+### Commits
+
+| Hash    | Mensagem |
+|---------|----------|
+| f0e0cd5 | fix(task-6): restaurar posição correta |
+| 72acb57 | docs: seção de revisão 1 |
+| 407bb3c | fix(task-6): indentação dobrada |
+| 496fe0b | docs: seção de revisão 2 |
+| 355fc2a | test(task-6): testes com helper dinâmico |
+
+### Status final (APROVADO)
+✅ **APPROVED** — 36/36 testes passando com método robusto, typecheck limpo, compliance verificado, indentação coberta dinamicamente, validação de bug comprovada.
