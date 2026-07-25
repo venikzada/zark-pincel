@@ -80,7 +80,13 @@ describe('stamp', () => {
     expect(trechoInjetado).not.toContain('</script')
     // o escape canônico precisa estar presente
     expect(trechoInjetado).toContain('\\u003c/script>')
-    // o dado original não pode ter sido corrompido pelo escape
-    expect(s.rules.some(r => r.selector === '[data-x="</script>"]')).toBe(true)
+
+    // o dado precisa sobreviver à viagem: reparseia a STRING INJETADA (o que o
+    // navegador de fato consome), não `s.rules` — que é o array em memória de
+    // ANTES do escape e não detectaria corrupção introduzida no escape.
+    const m = /window\.__ZK_RULES = (.+);/.exec(s.html)
+    expect(m, 'não achei a atribuição de __ZK_RULES no html servido').not.toBeNull()
+    const regrasDoNavegador = JSON.parse(m![1]!) as { selector: string }[]
+    expect(regrasDoNavegador.some(r => r.selector === '[data-x="</script>"]')).toBe(true)
   })
 })
