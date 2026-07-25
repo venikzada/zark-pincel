@@ -11,12 +11,12 @@ describe('semântica de offset do postcss (teste de caracterização)', () => {
   const root = postcss.parse(css)
 
   it('end.offset é EXCLUSIVO — slice(start, end) devolve o nó exato', () => {
-    const decl = root.first!.first!
+    const decl = (root.first as postcss.Rule).first!
     expect(css.slice(decl.source!.start!.offset, decl.source!.end!.offset)).toBe('color: red;')
   })
 
   it('a regra inteira também sai exata', () => {
-    expect(css.slice(root.first!.source!.start!.offset, root.first!.source!.end!.offset))
+    expect(css.slice((root.first as postcss.Rule).source!.start!.offset, (root.first as postcss.Rule).source!.end!.offset))
       .toBe('.a {\n  color: red;\n  font-size: 12px;\n}')
   })
 
