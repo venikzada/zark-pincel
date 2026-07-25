@@ -3,3 +3,6 @@ dist/
 research/*/node_modules/
 .zark-pincel/
 .superpowers/
+research/ClickDeck/
+research/ProjectVisBug/
+research/stagewise/
