@@ -1851,9 +1851,15 @@ export function stamp(ctx: DocContext, overlayScript: string): Stamped {
     })
   })
 
+  // Escapar `<` como <: sem isto, um seletor contendo `</script` (plausível num
+  // seletor de atributo) fecha a tag mais cedo e o overlay morre em silêncio.
+  // `<` só ocorre dentro de string na saída do JSON.stringify, e \uXXXX é escape
+  // válido ali — o JSON.parse do navegador devolve o valor idêntico.
+  const esc = (v: unknown) => JSON.stringify(v).replace(/</g, '\\u003c')
+
   const payload = `<script>
-window.__ZK_RULES = ${JSON.stringify(rules)};
-window.__ZK_SHA = ${JSON.stringify(ctx.sha)};
+window.__ZK_RULES = ${esc(rules)};
+window.__ZK_SHA = ${esc(ctx.sha)};
 </script>
 <script type="module">
 ${overlayScript}
