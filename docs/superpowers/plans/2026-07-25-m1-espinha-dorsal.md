@@ -1375,7 +1375,8 @@ Acrescente ao mesmo arquivo, no describe `execute`:
   it('rejeita !important lançando, em vez de silenciosamente gravar', () => {
     const ctx = load(fixture('minimo.html'))
     const r: PatchRequest = { selector: '.titulo', prop: 'font-size', value: '34px !important', media: null, targetSelector: '.titulo' }
-    expect(() => execute(new Editor(ctx), ctx, r, decide(ctx, r))).toThrow()
+    // matcher obrigatório: `toThrow()` puro casaria com qualquer exceção acidental
+    expect(() => execute(new Editor(ctx), ctx, r, decide(ctx, r))).toThrow(/proibido pela política/)
   })
 
   it('nível 3 com @media AUSENTE do arquivo: cria o bloco na ordem desktop-first', () => {
@@ -1501,7 +1502,7 @@ Esperado: FAIL — `Cannot find module '../../src/server/write.js'`
 
 ```ts
 import { readFileSync, writeFileSync, renameSync, unlinkSync, existsSync } from 'node:fs'
-import { createHash } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import postcss from 'postcss'
 import { index } from './load.js'
 
@@ -1538,12 +1539,20 @@ export function writeAtomic(file: string, content: string, expectedSha: string):
     throw new CssRegressionError(e instanceof Error ? e.message : String(e))
   }
 
-  const tmp = `${file}.zk-tmp`
+  // sufixo único: duas instâncias do Pincel no mesmo arquivo não podem colidir
+  const tmp = `${file}.${process.pid}.${randomBytes(4).toString('hex')}.zk-tmp`
   try {
     writeFileSync(tmp, content, 'utf8')
+    // Reconfere IMEDIATAMENTE antes do rename. Sem isto existe uma janela entre a
+    // primeira conferência e o rename em que uma escrita externa (Claude Code
+    // editando o mesmo arquivo) seria sobrescrita em silêncio.
+    if (sha256(readFileSync(file, 'utf8')) !== expectedSha) throw new ShaConflictError()
     renameSync(tmp, file)
   } catch (e) {
-    if (existsSync(tmp)) unlinkSync(tmp)
+    // limpeza best-effort: se o unlink falhar, o erro ORIGINAL é que deve subir
+    try {
+      if (existsSync(tmp)) unlinkSync(tmp)
+    } catch { /* ignorado de propósito */ }
     throw e
   }
 
