@@ -1,7 +1,8 @@
 import MagicString from 'magic-string'
-import type { Declaration, Rule } from 'postcss'
+import type { Container, Declaration, Rule } from 'postcss'
 import { abs, type DocContext } from './load.js'
 import { declValueRange, indentOf, isOneLine, needsSemicolon, textOf } from './css-offsets.js'
+import { detectConvention, findMedia } from './convention.js'
 
 /**
  * Acumula todas as edições num único MagicString sobre o texto ORIGINAL.
@@ -60,11 +61,68 @@ export class Editor {
     this.edits++
   }
 
-  addRuleTo(): void {
-    throw new Error('implementado na Task 6')
+  /** Nível 3 da política: cria uma regra dentro de um container existente. */
+  addRuleTo(container: Container, selector: string, decls: Record<string, string>): void {
+    // Container is always an AtRule (@media) with nodes property; TypeScript Container union is overly broad
+    const nodes = (container as any).nodes
+    const last = nodes.at(-1)
+    if (!last) throw new Error('container vazio não é suportado no M1')
+
+    const ind = indentOf(last)
+    const body = Object.entries(decls).map(([p, v]) => `${p}: ${v};`).join(' ')
+    // Insert after the opening brace of the container, before any existing rules
+    const containerStart = abs(this.ctx, container.source!.start!.offset)
+    const openBracePos = containerStart + textOf(this.ctx, container).indexOf('{') + 1
+    this.ms.appendLeft(openBracePos, `\n${ind}${selector} { ${body} }`)
+    this.edits++
   }
 
-  ensureMedia(): never {
-    throw new Error('implementado na Task 6')
+  /**
+   * Garante que existe um @media para o breakpoint e põe a regra dentro dele.
+   * Bloco novo entra respeitando a convenção do arquivo:
+   * desktop-first => max-width decrescente; mobile-first => min-width crescente.
+   */
+  ensureMedia(
+    px: number,
+    kind: 'min' | 'max',
+    selector: string,
+    decls: Record<string, string>,
+  ): { placedAfter: number | 'início' } {
+    const params = `(${kind}-width: ${px}px)`
+
+    const existente = findMedia(this.ctx, params)
+    if (existente) {
+      this.addRuleTo(existente, selector, decls)
+      return { placedAfter: px }
+    }
+
+    const info = detectConvention(this.ctx)
+    const mesmoTipo = info.bps.filter(b => b.kind === kind)
+    if (mesmoTipo.length === 0) {
+      throw new Error(`arquivo não tem nenhum @media com ${kind}-width para servir de âncora`)
+    }
+
+    const desktopFirst = info.convention !== 'mobile-first'
+    const ordenados = [...mesmoTipo].sort((a, b) => (desktopFirst ? b.px - a.px : a.px - b.px))
+
+    let ancora: (typeof ordenados)[number] | null = null
+    for (const b of ordenados) {
+      if (desktopFirst ? b.px > px : b.px < px) ancora = b
+      else break
+    }
+
+    const primeiro = ordenados[0]!
+    const ind = indentOf((ancora ?? primeiro).node)
+    const body = Object.entries(decls).map(([p, v]) => `${p}: ${v};`).join(' ')
+    const bloco = `\n${ind}@media ${params} {\n${ind}  ${selector} { ${body} }\n${ind}}`
+
+    if (ancora) {
+      this.ms.appendLeft(abs(this.ctx, ancora.node.source!.end!.offset), bloco)
+    } else {
+      this.ms.appendRight(abs(this.ctx, primeiro.node.source!.start!.offset), `${bloco.slice(1)}\n${ind}`)
+    }
+
+    this.edits++
+    return { placedAfter: ancora ? ancora.px : 'início' }
   }
 }

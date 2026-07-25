@@ -1,0 +1,85 @@
+import { describe, it, expect } from 'vitest'
+import { fileURLToPath } from 'node:url'
+import postcss from 'postcss'
+import { load, index } from '../../src/server/load.js'
+import { findMedia } from '../../src/server/convention.js'
+import { Editor } from '../../src/server/apply.js'
+
+const fixture = (n: string) => fileURLToPath(new URL(`../fixtures/${n}`, import.meta.url))
+
+function reparse(html: string) {
+  const ctx = index(html)
+  expect(() => postcss.parse(ctx.css)).not.toThrow()
+  return ctx
+}
+
+describe('addRuleTo', () => {
+  it('cria regra dentro de @media que já existe', () => {
+    const ctx = load(fixture('minimo.html'))
+    const ed = new Editor(ctx)
+    ed.addRuleTo(findMedia(ctx, '(max-width: 600px)')!, '.chip', { 'font-size': '12px' })
+    const out = ed.toString()
+
+    expect(out).toContain('.chip { font-size: 12px; }')
+    // ficou DENTRO do bloco de 600px, não do de 900px
+    const bloco600 = out.slice(out.indexOf('@media (max-width: 600px)'))
+    expect(bloco600.slice(0, bloco600.indexOf('}', bloco600.indexOf('{') + 1) + 1)).toContain('.chip')
+    reparse(out)
+  })
+})
+
+describe('ensureMedia', () => {
+  it('reaproveita o bloco quando o breakpoint já existe', () => {
+    const ctx = load(fixture('minimo.html'))
+    const ed = new Editor(ctx)
+    ed.ensureMedia(600, 'max', '.chip', { 'font-size': '12px' })
+    const out = ed.toString()
+    expect((out.match(/@media \(max-width: 600px\)/g) ?? []).length).toBe(1)
+    reparse(out)
+  })
+
+  it('cria bloco novo na ordem desktop-first (max-width decrescente)', () => {
+    const ctx = load(fixture('minimo.html'))
+    const ed = new Editor(ctx)
+    const r = ed.ensureMedia(400, 'max', '.titulo', { 'font-size': '24px' })
+    const out = ed.toString()
+
+    expect(r.placedAfter).toBe(600)
+    const i900 = out.indexOf('@media (max-width: 900px)')
+    const i600 = out.indexOf('@media (max-width: 600px)')
+    const i400 = out.indexOf('@media (max-width: 400px)')
+    expect(i900).toBeLessThan(i600)
+    expect(i600).toBeLessThan(i400)
+    reparse(out)
+  })
+
+  it('bloco novo mais largo entra ANTES dos existentes em desktop-first', () => {
+    const ctx = load(fixture('minimo.html'))
+    const ed = new Editor(ctx)
+    const r = ed.ensureMedia(1200, 'max', '.titulo', { 'font-size': '48px' })
+    const out = ed.toString()
+
+    expect(r.placedAfter).toBe('início')
+    expect(out.indexOf('@media (max-width: 1200px)')).toBeLessThan(out.indexOf('@media (max-width: 900px)'))
+    reparse(out)
+  })
+
+  it('no arquivo real, cria @media 480 entre o 760 e o prefers-reduced-motion', () => {
+    const ctx = load(fixture('landing.html'))
+    const ed = new Editor(ctx)
+    ed.ensureMedia(480, 'max', '.hero h1', { 'font-size': '28px' })
+    const out = ed.toString()
+
+    const i760 = out.indexOf('@media (max-width: 760px)')
+    const i480 = out.indexOf('@media (max-width: 480px)')
+    const iMotion = out.indexOf('@media (prefers-reduced-motion')
+    expect(i760).toBeLessThan(i480)
+    expect(i480).toBeLessThan(iMotion)
+
+    const ctx2 = reparse(out)
+    let antes = 0, depois = 0
+    ctx.root.walkRules(() => { antes++; return undefined })
+    ctx2.root.walkRules(() => { depois++; return undefined })
+    expect(depois).toBe(antes + 1)
+  })
+})
