@@ -1367,6 +1367,45 @@ export function execute(ed: Editor, ctx: DocContext, req: PatchRequest, d: Decis
 Run: `npx vitest run test/server/policy.test.ts`
 Esperado: PASS, 9 testes.
 
+- [ ] **Step 4b: Testes que a execução revelou faltar** (as guardas existem no código, mas nenhum teste as exercitava)
+
+Acrescente ao mesmo arquivo, no describe `execute`:
+
+```ts
+  it('rejeita !important lançando, em vez de silenciosamente gravar', () => {
+    const ctx = load(fixture('minimo.html'))
+    const r: PatchRequest = { selector: '.titulo', prop: 'font-size', value: '34px !important', media: null, targetSelector: '.titulo' }
+    expect(() => execute(new Editor(ctx), ctx, r, decide(ctx, r))).toThrow()
+  })
+
+  it('nível 3 com @media AUSENTE do arquivo: cria o bloco na ordem desktop-first', () => {
+    const ctx = load(fixture('minimo.html'))
+    const ed = new Editor(ctx)
+    // 480px não existe no fixture — força o ramo ensureMedia, não o findMedia
+    const r: PatchRequest = { selector: '.chip', prop: 'font-size', value: '10px', media: '(max-width: 480px)', targetSelector: '.chip' }
+    execute(ed, ctx, r, decide(ctx, r))
+    const out = ed.toString()
+
+    expect(out).toContain('@media (max-width: 480px)')
+    const i900 = out.indexOf('@media (max-width: 900px)')
+    const i600 = out.indexOf('@media (max-width: 600px)')
+    const i480 = out.indexOf('@media (max-width: 480px)')
+    expect(i600).toBeGreaterThan(i900)
+    expect(i480).toBeGreaterThan(i600)
+    reparse(out)
+  })
+
+  it('recusa media query não dimensional', () => {
+    const ctx = load(fixture('minimo.html'))
+    const r: PatchRequest = { selector: '.titulo', prop: 'font-size', value: '20px', media: '(prefers-color-scheme: dark)', targetSelector: '.titulo' }
+    const d = decide(ctx, r)
+    expect(d.level).toBe(3)   // garante que chega ao nível 3 antes de lançar
+    expect(() => execute(new Editor(ctx), ctx, r, d)).toThrow(/não dimensional/)
+  })
+```
+
+O `toThrow(/não dimensional/)` do último é deliberado: um `toThrow()` sem matcher casaria também com um `TypeError` acidental de ler `.px` de `null`, e passaria em silêncio se a guarda fosse removida num refactor futuro.
+
 - [ ] **Step 5: Commit**
 
 ```bash
