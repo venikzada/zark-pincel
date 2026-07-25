@@ -22,8 +22,14 @@ describe('addRuleTo', () => {
 
     expect(out).toContain('.chip { font-size: 12px; }')
     // ficou DENTRO do bloco de 600px, não do de 900px
-    const bloco600 = out.slice(out.indexOf('@media (max-width: 600px)'))
-    expect(bloco600.slice(0, bloco600.indexOf('}', bloco600.indexOf('{') + 1) + 1)).toContain('.chip')
+    const i600 = out.indexOf('@media (max-width: 600px)')
+    const i900 = out.indexOf('@media (max-width: 900px)')
+    const endOf600 = out.indexOf('\n    }', i600)
+    const endOf900 = out.indexOf('\n    }', i900)
+    const bloco600 = out.slice(i600, endOf600 + 6)
+    const bloco900 = out.slice(i900, endOf900 + 6)
+    expect(bloco600).toContain('.chip')
+    expect(bloco900).not.toContain('.chip')
     reparse(out)
   })
 })

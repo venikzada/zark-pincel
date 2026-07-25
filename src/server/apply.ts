@@ -1,5 +1,5 @@
 import MagicString from 'magic-string'
-import type { Container, Declaration, Rule } from 'postcss'
+import type { AtRule, Container, Declaration, Rule } from 'postcss'
 import { abs, type DocContext } from './load.js'
 import { declValueRange, indentOf, isOneLine, needsSemicolon, textOf } from './css-offsets.js'
 import { detectConvention, findMedia } from './convention.js'
@@ -63,17 +63,14 @@ export class Editor {
 
   /** Nível 3 da política: cria uma regra dentro de um container existente. */
   addRuleTo(container: Container, selector: string, decls: Record<string, string>): void {
-    // Container is always an AtRule (@media) with nodes property; TypeScript Container union is overly broad
-    const nodes = (container as any).nodes
-    const last = nodes.at(-1)
+    // Container in this context is guaranteed to be an AtRule (@media), which has nodes
+    const atRule = container as AtRule
+    const last = atRule.nodes?.at(-1)
     if (!last) throw new Error('container vazio não é suportado no M1')
 
     const ind = indentOf(last)
     const body = Object.entries(decls).map(([p, v]) => `${p}: ${v};`).join(' ')
-    // Insert after the opening brace of the container, before any existing rules
-    const containerStart = abs(this.ctx, container.source!.start!.offset)
-    const openBracePos = containerStart + textOf(this.ctx, container).indexOf('{') + 1
-    this.ms.appendLeft(openBracePos, `\n${ind}${selector} { ${body} }`)
+    this.ms.appendLeft(abs(this.ctx, last.source!.end!.offset), `\n${ind}${selector} { ${body} }`)
     this.edits++
   }
 
