@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { fileURLToPath } from 'node:url'
 import { readFileSync } from 'node:fs'
-import { load } from '../../src/server/load.js'
+import { load, index } from '../../src/server/load.js'
 import { stamp } from '../../src/server/stamp.js'
 
 const path = (n: string) => fileURLToPath(new URL(`../fixtures/${n}`, import.meta.url))
@@ -51,5 +51,36 @@ describe('stamp', () => {
     const s = stamp(ctx, '/* overlay */')
     expect(s.count).toBeGreaterThan(50)
     expect(s.rules.some(r => r.selector === '.hero h1')).toBe(true)
+  })
+
+  it('escapa </script no payload de __ZK_RULES para não fechar a tag mais cedo', () => {
+    const html = `<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <style>
+    [data-x="</script>"] { color: red; }
+  </style>
+</head>
+<body>
+  <div class="card">a</div>
+</body>
+</html>
+`
+    const ctx = index(html)
+    const s = stamp(ctx, '/* overlay */')
+
+    // isola o JSON injetado em window.__ZK_RULES (não o <style> original,
+    // que legitimamente contém a sequência crua — ali ela não fecha nada)
+    const inicio = s.html.indexOf('window.__ZK_RULES = ')
+    const fim = s.html.indexOf(';\nwindow.__ZK_SHA', inicio)
+    const trechoInjetado = s.html.slice(inicio, fim)
+
+    // dentro do payload injetado, a sequência que fecharia a tag <script>
+    // mais cedo não pode aparecer crua
+    expect(trechoInjetado).not.toContain('</script')
+    // o escape canônico precisa estar presente
+    expect(trechoInjetado).toContain('\\u003c/script>')
+    // o dado original não pode ter sido corrompido pelo escape
+    expect(s.rules.some(r => r.selector === '[data-x="</script>"]')).toBe(true)
   })
 })

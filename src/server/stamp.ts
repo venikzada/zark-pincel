@@ -17,7 +17,6 @@ export interface Stamped {
 
 interface LocatedElement {
   name: string
-  attribs: Record<string, string>
   sourceCodeLocation?: { startTag?: { startOffset: number; endOffset: number } }
 }
 
@@ -57,9 +56,15 @@ export function stamp(ctx: DocContext, overlayScript: string): Stamped {
     })
   })
 
+  // Escapa "<" (equivalente dentro de JSON) para que um seletor contendo a
+  // sequência "</script" não feche a tag mais cedo e derrube o overlay em
+  // silêncio.
+  const rulesJson = JSON.stringify(rules).replace(/</g, '\\u003c')
+  const shaJson = JSON.stringify(ctx.sha).replace(/</g, '\\u003c')
+
   const payload = `<script>
-window.__ZK_RULES = ${JSON.stringify(rules)};
-window.__ZK_SHA = ${JSON.stringify(ctx.sha)};
+window.__ZK_RULES = ${rulesJson};
+window.__ZK_SHA = ${shaJson};
 </script>
 <script type="module">
 ${overlayScript}
