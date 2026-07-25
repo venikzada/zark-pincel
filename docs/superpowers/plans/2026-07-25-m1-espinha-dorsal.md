@@ -2039,13 +2039,17 @@ export function activeMedia(
 
   if (dimensionais.length === 0) return null
 
-  // desempate: max-width menor é mais específico; min-width maior é mais específico
-  return dimensionais.sort((a, b) => {
-    const pa = Number(/(\d+)px/.exec(a)?.[1] ?? 0)
-    const pb = Number(/(\d+)px/.exec(b)?.[1] ?? 0)
-    const aMax = a.includes('max-width')
-    return aMax ? pa - pb : pb - pa
-  })[0] ?? null
+  // Função de CHAVE, pura por elemento — comparador que olha só `a` é
+  // não-transitivo e dá vencedores diferentes conforme a ordem de entrada.
+  // Quanto maior a chave, mais específica: entre max-width vence a mais estreita;
+  // entre min-width vence a maior; misturando os dois, max-width prevalece
+  // (escolha determinística e documentada; o corpus alvo é desktop-first).
+  const chave = (q: string): number => {
+    const px = Number(/(\d+)px/.exec(q)?.[1] ?? 0)
+    return q.includes('max-width') ? 1_000_000 - px : px
+  }
+
+  return [...dimensionais].sort((a, b) => chave(b) - chave(a))[0] ?? null
 }
 
 /**
@@ -2061,7 +2065,10 @@ export function resolveGoverning(
   let melhor: Governing | null = null
 
   for (const r of rules) {
-    if (r.media !== mediaAtivo) continue
+    // Regra SEM @media se aplica sempre — só se pula regra de OUTRO @media.
+    // Tratar `null` como "media diferente" faria o resolvedor devolver null
+    // sempre que qualquer breakpoint estivesse ativo, mesmo com regra base válida.
+    if (r.media !== null && r.media !== mediaAtivo) continue
     if (!r.props.includes(prop)) continue
 
     let bate = false
