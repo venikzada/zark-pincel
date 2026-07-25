@@ -1080,7 +1080,13 @@ import { detectConvention, findMedia } from './convention.js'
     if (ancora) {
       this.ms.appendLeft(abs(this.ctx, ancora.node.source!.end!.offset), bloco)
     } else {
-      this.ms.appendRight(abs(this.ctx, primeiro.node.source!.start!.offset), `${bloco.slice(1)}\n${ind}`)
+      // O offset de inserção já vem DEPOIS do whitespace que existe no arquivo, então
+      // repor `ind` aqui dobraria a indentação (8 espaços entre vizinhos de 4).
+      // O `\n${ind}` do fim é que reposiciona o bloco original.
+      this.ms.appendRight(
+        abs(this.ctx, primeiro.node.source!.start!.offset),
+        `@media ${params} {\n${ind}  ${selector} { ${body} }\n${ind}}\n${ind}`,
+      )
     }
 
     this.edits++
