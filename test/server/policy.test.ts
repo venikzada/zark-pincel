@@ -21,6 +21,11 @@ describe('countTargets', () => {
     expect(countTargets(ctx, '.card')).toBe(2)
     expect(countTargets(ctx, '.inexistente')).toBe(0)
   })
+
+  it('seletor sintaticamente inválido devolve 0 em vez de lançar', () => {
+    expect(() => countTargets(ctx, ':::inválido[')).not.toThrow()
+    expect(countTargets(ctx, ':::inválido[')).toBe(0)
+  })
 })
 
 describe('decide', () => {
@@ -60,6 +65,7 @@ describe('decide', () => {
     if (d.kind === 'inline') {
       expect(d.level).toBe(4)
       expect(d.reason).toBeTruthy()
+      expect(d.targets).toBe(0)
     }
   })
 })
@@ -119,5 +125,53 @@ describe('execute — o pipeline completo', () => {
     const req: PatchRequest = { selector: '.titulo', prop: 'font-size', value: '34px', media: null, targetSelector: '.titulo' }
     execute(ed, ctx, req, decide(ctx, req))
     expect(ed.toString()).not.toContain('!important')
+  })
+
+  it('rejeita !important lançando, em vez de silenciosamente gravar', () => {
+    const ctx = load(fixture('minimo.html'))
+    expect(() => {
+      const req: PatchRequest = {
+        selector: '.titulo', prop: 'font-size', value: '34px !important',
+        media: null, targetSelector: '.titulo',
+      }
+      execute(new Editor(ctx), ctx, req, decide(ctx, req))
+    }).toThrow()
+  })
+
+  it('nível 3 num @media que ainda não existe: ensureMedia cria o bloco na posição certa', () => {
+    const ctx = load(fixture('minimo.html'))
+    const ed = new Editor(ctx)
+    const req: PatchRequest = {
+      selector: '.titulo', prop: 'font-size', value: '18px',
+      media: '(max-width: 480px)', targetSelector: '.titulo',
+    }
+    execute(ed, ctx, req, decide(ctx, req))
+    const out = ed.toString()
+
+    expect(out).toContain('@media (max-width: 480px)')
+    const bloco480 = out.slice(out.indexOf('@media (max-width: 480px)'))
+    expect(bloco480).toContain('.titulo')
+    expect(bloco480).toContain('font-size: 18px')
+
+    // desktop-first: blocos em ordem decrescente de largura — 900, depois 600, depois o novo 480
+    const i900 = out.indexOf('@media (max-width: 900px)')
+    const i600 = out.indexOf('@media (max-width: 600px)')
+    const i480 = out.indexOf('@media (max-width: 480px)')
+    expect(i900).toBeGreaterThanOrEqual(0)
+    expect(i600).toBeGreaterThan(i900)
+    expect(i480).toBeGreaterThan(i600)
+
+    reparse(out)
+  })
+
+  it('media query não dimensional é recusada — nunca recebe escrita automática', () => {
+    const ctx = load(fixture('minimo.html'))
+    const req: PatchRequest = {
+      selector: '.titulo', prop: 'font-size', value: '18px',
+      media: '(prefers-color-scheme: dark)', targetSelector: '.titulo',
+    }
+    const d = decide(ctx, req)
+    expect(d.level).toBe(3)
+    expect(() => execute(new Editor(ctx), ctx, req, d)).toThrow()
   })
 })
