@@ -1,10 +1,10 @@
 #!/usr/bin/env node
-import { resolve, dirname, join } from 'node:path'
-import { existsSync, readFileSync } from 'node:fs'
+import { resolve, dirname } from 'node:path'
+import { existsSync } from 'node:fs'
 import { createInterface } from 'node:readline/promises'
-import { fileURLToPath } from 'node:url'
 import { serve } from './server/serve.js'
 import { isRepo, initRepo } from './server/git.js'
+import { bundleOverlay } from './server/bundle.js'
 
 const alvo = resolve(process.argv[2] ?? 'index.html')
 
@@ -34,10 +34,7 @@ if (!usarGit) {
   }
 }
 
-const overlayScript = readFileSync(
-  join(dirname(fileURLToPath(import.meta.url)), 'client', 'overlay.js'),
-  'utf8',
-)
+const overlayScript = await bundleOverlay()
 
 const server = await serve({ file: alvo, overlayScript, useGit: usarGit })
 const url = `http://localhost:${server.port}`
