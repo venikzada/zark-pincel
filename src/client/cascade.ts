@@ -33,13 +33,15 @@ export function activeMedia(
 
   if (dimensionais.length === 0) return null
 
-  // desempate: max-width menor é mais específico; min-width maior é mais específico
-  return dimensionais.sort((a, b) => {
-    const pa = Number(/(\d+)px/.exec(a)?.[1] ?? 0)
-    const pb = Number(/(\d+)px/.exec(b)?.[1] ?? 0)
-    const aMax = a.includes('max-width')
-    return aMax ? pa - pb : pb - pa
-  })[0] ?? null
+  // Quanto MAIOR a chave, mais específica a query.
+  // Entre max-width, a mais estreita vence; entre min-width, a maior vence.
+  // Misturando os dois tipos, max-width prevalece — escolha determinística e
+  // documentada, já que o corpus alvo é desktop-first.
+  const chave = (q: string): number => {
+    const px = Number(/(\d+)px/.exec(q)?.[1] ?? 0)
+    return q.includes('max-width') ? 1_000_000 - px : px
+  }
+  return [...dimensionais].sort((a, b) => chave(b) - chave(a))[0] ?? null
 }
 
 /**
@@ -55,7 +57,7 @@ export function resolveGoverning(
   let melhor: Governing | null = null
 
   for (const r of rules) {
-    if (r.media !== mediaAtivo) continue
+    if (r.media !== null && r.media !== mediaAtivo) continue   // regra base (media:null) sempre se aplica
     if (!r.props.includes(prop)) continue
 
     let bate = false

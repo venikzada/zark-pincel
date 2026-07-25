@@ -61,8 +61,42 @@ describe('resolveGoverning', () => {
 
   it('não explode com seletor inválido', () => {
     const el = montar()
-    const ruins: StampedRule[] = [{ selector: '::-webkit-lixo(', media: null, props: ['font-size'] }]
+    // '[unclosed' realmente lança DOMException em happy-dom (ao contrário de
+    // '::-webkit-lixo(', que apenas devolve false) — exercita o catch de fato.
+    const ruins: StampedRule[] = [{ selector: '[unclosed', media: null, props: ['font-size'] }]
     expect(() => resolveGoverning(el, 'font-size', ruins, null)).not.toThrow()
+  })
+
+  it('regra base se aplica mesmo com media ativo, quando a propriedade só está na base', () => {
+    const el = montar()
+    // 'color' só é declarado na regra base (.titulo, media: null) — precisa
+    // ser encontrado mesmo com um @media diferente ativo.
+    const g = resolveGoverning(el, 'color', RULES, '(max-width: 600px)')
+    expect(g?.selector).toBe('.titulo')
+    expect(g?.media).toBeNull()
+  })
+
+  it('propriedade na base e no media ativo: a do media vence', () => {
+    const el = montar()
+    const regras: StampedRule[] = [
+      { selector: '.titulo', media: null, props: ['font-size'] },
+      { selector: '.titulo', media: '(max-width: 600px)', props: ['font-size'] },
+    ]
+    const g = resolveGoverning(el, 'font-size', regras, '(max-width: 600px)')
+    expect(g?.selector).toBe('.titulo')
+    expect(g?.media).toBe('(max-width: 600px)')
+  })
+
+  it('empate de especificidade: a última regra declarada vence', () => {
+    document.body.innerHTML = `<h1 class="titulo destaque">Olá</h1>`
+    const el = document.querySelector('h1')!
+    const regras: StampedRule[] = [
+      { selector: '.titulo', media: null, props: ['font-size'] },
+      { selector: '.destaque', media: null, props: ['font-size'] },
+    ]
+    // ambas especificidade 100 (uma classe cada); a última declarada vence
+    const g = resolveGoverning(el, 'font-size', regras, null)
+    expect(g?.selector).toBe('.destaque')
   })
 })
 
@@ -80,5 +114,30 @@ describe('activeMedia', () => {
   it('devolve null quando nenhuma bate', () => {
     const rules: StampedRule[] = [{ selector: '.a', media: '(max-width: 600px)', props: ['x'] }]
     expect(activeMedia(rules, () => false)).toBeNull()
+  })
+
+  it('só min-width ativas: a maior vence', () => {
+    const rules: StampedRule[] = [
+      { selector: '.a', media: '(min-width: 700px)', props: ['x'] },
+      { selector: '.a', media: '(min-width: 1000px)', props: ['x'] },
+    ]
+    expect(activeMedia(rules, () => true)).toBe('(min-width: 1000px)')
+  })
+
+  it('min-width e max-width ativas juntas: resultado independe da ordem de entrada', () => {
+    const ordemA: StampedRule[] = [
+      { selector: '.a', media: '(min-width: 700px)', props: ['x'] },
+      { selector: '.a', media: '(max-width: 900px)', props: ['x'] },
+    ]
+    const ordemB: StampedRule[] = [
+      { selector: '.a', media: '(max-width: 900px)', props: ['x'] },
+      { selector: '.a', media: '(min-width: 700px)', props: ['x'] },
+    ]
+    const matcher = () => true
+    const resultadoA = activeMedia(ordemA, matcher)
+    const resultadoB = activeMedia(ordemB, matcher)
+    // prova que o comparador é consistente: mesmo conjunto, ordens diferentes, mesmo vencedor
+    expect(resultadoA).toBe(resultadoB)
+    expect(resultadoA).toBe('(max-width: 900px)')
   })
 })
