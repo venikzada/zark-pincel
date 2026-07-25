@@ -25,7 +25,8 @@ Estas regras valem para **toda** task. Violação = task rejeitada.
 - **Escrita é atômica:** arquivo temporário + `rename`. Nunca escrever direto no destino.
 - **Toda escrita é seguida de reparse do CSS.** Falhou o reparse, falhou a task.
 - **Proibido usar os nomes "VisBug" ou "Google"** em nome de pacote, produto, classe ou namespace (Apache-2.0 §6).
-- Versões exatas: `parse5@8.0.1`, `parse5-htmlparser2-tree-adapter@8.0.1`, `magic-string@1.1.0`, `postcss@8.5.23`, `css-select@7.0.0`, `specificity@1.0.0`, `chokidar@^4`.
+- Versões exatas: `parse5@8.0.1`, `parse5-htmlparser2-tree-adapter@8.0.1`, `magic-string@1.1.0`, `postcss@8.5.23`, `css-select@7.0.0`, `chokidar@^4`.
+- **Não usar a biblioteca `specificity`.** O cálculo de especificidade é próprio, implementado na Task 11, porque o cliente precisa de um número comparável e não do vetor.
 - Idioma: código e identificadores em inglês; mensagens de UI, logs ao usuário e commits em **português**.
 
 ---
@@ -70,7 +71,6 @@ git init
     "parse5": "8.0.1",
     "parse5-htmlparser2-tree-adapter": "8.0.1",
     "postcss": "8.5.23",
-    "specificity": "1.0.0",
     "ws": "^8.18.0"
   },
   "devDependencies": {
@@ -2851,7 +2851,11 @@ git commit -m "test: aceitação ponta a ponta do M1 no arquivo real"
 **Fora do escopo do M1, adiado por decisão:**
 - §5.2 passo 12 (watcher `chokidar`) — o M1 detecta conflito por `sha` e devolve 409, que é a metade que protege o arquivo. A recarga automática do overlay entra no M2.
 - Nível 4 da política (inline) — `execute` lança em vez de implementar. O M1 não tem caso que chegue lá; implementar sem caso de uso real seria adivinhação.
-- `specificity@1.0.0` está no `package.json` mas o cálculo foi implementado à mão em `cascade.ts` (Task 11), porque o cliente precisa de um número comparável e não do vetor. Avaliar remover a dependência no M2 se ela continuar sem uso.
+- A biblioteca `specificity` foi **removida do plano** na varredura de pré-voo (decisão do Renan, 2026-07-25): o cálculo é próprio na Task 11.
+
+**Conflitos plano × rubrica adjudicados no pré-voo** (decisão do Renan: o plano governa):
+- Task 1 tem teste de fixture, que não exercita código de produção. Intencional — protege contra o fixture ser corrompido silenciosamente, o que invalidaria todas as tasks seguintes.
+- Task 5 cria stubs que lançam, substituídos na Task 6. Intencional — mantém o gate de revisão entre "editar declaração" e "criar @media", que são as duas operações mais arriscadas do motor.
 
 **Consistência de tipos:** `PatchRequest`, `Decision`, `StampedRule`, `DocContext` e `Governing` são definidos uma vez e importados. `Editor.addRuleTo` é declarado como stub na Task 5 e substituído na Task 6 com a mesma assinatura.
 
