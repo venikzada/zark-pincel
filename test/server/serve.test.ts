@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
-import { mkdtempSync, copyFileSync, readFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, copyFileSync, readFileSync, rmSync, mkdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -111,6 +111,42 @@ describe('serve', () => {
     const out = readFileSync(file, 'utf8')
     expect(out).toContain('font-size: clamp(2rem, 5vw, 4rem);')   // desktop intacto
     expect(out.slice(out.indexOf('@media (max-width: 600px)'))).toContain('24px')
+    ws.close()
+  })
+
+  it('salva a edição mesmo quando o commit do git falha, e avisa em vez de reportar erro', async () => {
+    // isRepo(dir) só confere se existe uma pasta ".git" — cria uma FALSA
+    // (vazia, sem HEAD/refs) pra passar nesse teste e ainda assim fazer o
+    // primeiro "git add" real do commitEdit falhar com "not a git
+    // repository". writeAtomic já rodou antes disso, então a edição
+    // precisa estar no disco mesmo com o commit falhando.
+    mkdirSync(join(dir, '.git'))
+    await server.close()
+    server = await serve({ file, overlayScript: '/* noop */', useGit: true })
+
+    const ws = await conectar()
+    const sha = JSON.parse(await (await fetch(`http://localhost:${server.port}/__zk/state`)).text()).sha
+
+    const r = await trocar(ws, {
+      type: 'patch', sha,
+      req: { selector: '.titulo', prop: 'font-size', value: '34px', media: null, targetSelector: '.titulo' },
+    })
+
+    expect(r.type).toBe('ok')
+    expect(typeof r.avisoGit).toBe('string')
+    expect(readFileSync(file, 'utf8')).toContain('font-size: 34px;')
+    ws.close()
+  })
+
+  it('recusa payload com forma inválida sem derrubar o servidor', async () => {
+    const antes = readFileSync(file, 'utf8')
+    const ws = await conectar()
+
+    const r = await trocar(ws, { type: 'patch', sha: 'x' })   // sem req
+
+    expect(r.type).toBe('error')
+    expect(typeof r.message).toBe('string')
+    expect(readFileSync(file, 'utf8')).toBe(antes)   // arquivo no disco não mudou
     ws.close()
   })
 })
