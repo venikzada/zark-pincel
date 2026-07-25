@@ -34,6 +34,7 @@ describe('setDeclValue', () => {
     const ed = new Editor(ctx)
     ed.setDeclValue(findRule(ctx, '.titulo')!, 'color', 'var(--lava)')
     expect(ed.toString()).toContain('color: var(--lava);')
+    reparse(ed.toString())
   })
 })
 
@@ -65,6 +66,25 @@ describe('addDecl', () => {
     ed.addDecl(findRule(ctx, '.card')!, 'opacity', '0.9')
     expect(ed.toString()).not.toContain(';;')
     reparse(ed.toString())
+  })
+
+  it('acrescenta em regra vazia, inserindo logo depois da chave de abertura', () => {
+    const html = `<!DOCTYPE html>
+<html>
+<head>
+<style>
+.vazio {}
+</style>
+</head>
+<body></body>
+</html>`
+    const ctx = index(html)
+    const ed = new Editor(ctx)
+    ed.addDecl(findRule(ctx, '.vazio')!, 'color', 'red')
+    const out = ed.toString()
+
+    expect(out).toContain('.vazio { color: red;')
+    reparse(out)
   })
 
   it('várias edições convivem no mesmo Editor', () => {
