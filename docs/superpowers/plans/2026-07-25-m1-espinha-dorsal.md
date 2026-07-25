@@ -1195,7 +1195,9 @@ describe('decide', () => {
   })
 
   it('nível 3 quando a regra não existe naquele @media', () => {
-    const d = decide(ctx, req({ media: '(max-width: 600px)', prop: 'font-size' }))
+    // `.chip` existe na raiz mas em nenhum @media — `.titulo` NÃO serve aqui,
+    // porque o fixture já tem `.titulo` dentro dos dois blocos @media.
+    const d = decide(ctx, req({ selector: '.chip', targetSelector: '.chip', media: '(max-width: 600px)', prop: 'font-size' }))
     expect(d.level).toBe(3)
     expect(d.kind).toBe('create-rule')
   })
@@ -1207,9 +1209,13 @@ describe('decide', () => {
 
   it('nível 4 só quando não há seletor utilizável', () => {
     const d = decide(ctx, req({ selector: '', targetSelector: '' }))
-    expect(d.level).toBe(4)
     expect(d.kind).toBe('inline')
-    expect(d.reason).toBeTruthy()
+    // estreitamento pelo discriminante — `reason` só existe no nível 4, e isso
+    // dispensa cast; o expect acima garante que o ramo é alcançado.
+    if (d.kind === 'inline') {
+      expect(d.level).toBe(4)
+      expect(d.reason).toBeTruthy()
+    }
   })
 })
 
@@ -1224,7 +1230,9 @@ describe('execute — o pipeline completo', () => {
     reparse(out)
   })
 
-  it('nível 3 no @media: o valor do desktop fica INTACTO', () => {
+  // Este exercita o nível 2 (a regra `.titulo` já existe dentro do @media do fixture),
+  // e não o nível 3 — mas a asserção é a garantia central do produto.
+  it('nível 2 dentro de @media: o valor do desktop fica INTACTO', () => {
     const ctx = load(fixture('minimo.html'))
     const ed = new Editor(ctx)
     const req: PatchRequest = {
