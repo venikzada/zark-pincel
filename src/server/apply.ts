@@ -1,5 +1,5 @@
 import MagicString from 'magic-string'
-import type { AtRule, Container, Declaration, Rule } from 'postcss'
+import type { Container, Declaration, Rule } from 'postcss'
 import { abs, type DocContext } from './load.js'
 import { declValueRange, indentOf, isOneLine, needsSemicolon, textOf } from './css-offsets.js'
 import { detectConvention, findMedia } from './convention.js'
@@ -63,9 +63,7 @@ export class Editor {
 
   /** Nível 3 da política: cria uma regra dentro de um container existente. */
   addRuleTo(container: Container, selector: string, decls: Record<string, string>): void {
-    // Container in this context is guaranteed to be an AtRule (@media), which has nodes
-    const atRule = container as AtRule
-    const last = atRule.nodes?.at(-1)
+    const last = container.nodes?.at(-1)
     if (!last) throw new Error('container vazio não é suportado no M1')
 
     const ind = indentOf(last)
@@ -116,7 +114,13 @@ export class Editor {
     if (ancora) {
       this.ms.appendLeft(abs(this.ctx, ancora.node.source!.end!.offset), bloco)
     } else {
-      this.ms.appendRight(abs(this.ctx, primeiro.node.source!.start!.offset), `${bloco.slice(1)}\n${ind}`)
+      // No anchor: insert before first media block. Bloco.slice(1) removes leading \n,
+      // but we need full control: @media directly, then close with \n + indent so
+      // the following media block gets proper positioning.
+      this.ms.appendRight(
+        abs(this.ctx, primeiro.node.source!.start!.offset),
+        `@media ${params} {\n${ind}  ${selector} { ${body} }\n${ind}}\n${ind}`,
+      )
     }
 
     this.edits++

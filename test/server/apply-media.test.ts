@@ -88,4 +88,62 @@ describe('ensureMedia', () => {
     ctx2.root.walkRules(() => { depois++; return undefined })
     expect(depois).toBe(antes + 1)
   })
+
+  it('bloco novo sem âncora (desktop-first) tem indentação correta', () => {
+    const ctx = load(fixture('minimo.html'))
+    const ed = new Editor(ctx)
+    ed.ensureMedia(1200, 'max', '.titulo', { 'font-size': '48px' })
+    const out = ed.toString()
+
+    // Extract the lines starting with @media
+    const line1200Match = out.match(/^    @media \(max-width: 1200px\)/m)
+    const line900Match = out.match(/^    @media \(max-width: 900px\)/m)
+    expect(line1200Match).not.toBeNull()
+    expect(line900Match).not.toBeNull()
+
+    // Both should start at the same column (4 spaces)
+    expect(line1200Match![0]).toBe(line900Match![0].replace('900px', '1200px'))
+    reparse(out)
+  })
+
+  it('bloco novo sem âncora (mobile-first) tem indentação correta e ordem crescente', () => {
+    const html = `<!DOCTYPE html>
+<html>
+<head>
+  <style>
+    body { margin: 0; }
+    @media (min-width: 600px) {
+      .card { width: 50%; }
+    }
+    @media (min-width: 900px) {
+      .card { width: 33%; }
+    }
+  </style>
+</head>
+<body></body>
+</html>`
+
+    const ctx = index(html)
+    const ed = new Editor(ctx)
+    ed.ensureMedia(200, 'min', '.card', { 'padding': '8px' })
+    const out = ed.toString()
+
+    // Check order: 200 < 600 < 900
+    const i200 = out.indexOf('@media (min-width: 200px)')
+    const i600 = out.indexOf('@media (min-width: 600px)')
+    const i900 = out.indexOf('@media (min-width: 900px)')
+    expect(i200).toBeLessThan(i600)
+    expect(i600).toBeLessThan(i900)
+
+    // Check indentation: all should start at same column
+    const line200Match = out.match(/^    @media \(min-width: 200px\)/m)
+    const line600Match = out.match(/^    @media \(min-width: 600px\)/m)
+    expect(line200Match).not.toBeNull()
+    expect(line600Match).not.toBeNull()
+    const indent200 = line200Match![0].match(/^ */)?.[0]?.length ?? 0
+    const indent600 = line600Match![0].match(/^ */)?.[0]?.length ?? 0
+    expect(indent200).toBe(indent600)
+
+    reparse(out)
+  })
 })
