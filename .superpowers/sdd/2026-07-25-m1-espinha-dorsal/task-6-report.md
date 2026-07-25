@@ -200,3 +200,93 @@ grep -rn "as any\|: any\|@ts-ignore\|@ts-expect-error" src/ test/
 - ✅ Teste reescrito sem dependência de substring bugada
 - ✅ 34/34 testes passando
 - ✅ TypeCheck limpo
+
+---
+
+## Terceira Correção: Indentação dobrada e cast desnecessário
+
+### ACHADO 3 (Important): Indentação dobrada no caminho "sem âncora"
+**Status:** ✅ CORRIGIDO
+
+**Problema:** Em `ensureMedia`, ramo `else` (quando não há âncora para inserir antes):
+```ts
+this.ms.appendRight(abs(this.ctx, primeiro.node.source!.start!.offset), `${bloco.slice(1)}\n${ind}`)
+```
+
+- `bloco` começa com `\n${ind}@media...`
+- `.slice(1)` remove apenas o `\n` inicial, MANTENDO `${ind}`
+- O offset de inserção aponta para o `@` do primeiro `@media`, que já está DEPOIS do whitespace pré-existente (`\n    `)
+- Resultado: indentação do arquivo + indentação do bloco novo = **8 espaços** ao invés de 4
+
+Reproduzido pelo revisor em:
+- `minimo.html` com `ensureMedia(1200, 'max', ...)`
+- Fixture mobile-first com `ensureMedia(200, 'min', ...)`
+
+**Correção aplicada:**
+```ts
+this.ms.appendRight(
+  abs(this.ctx, primeiro.node.source!.start!.offset),
+  `@media ${params} {\n${ind}  ${selector} { ${body} }\n${ind}}\n${ind}`,
+)
+```
+
+Agora:
+- Texto inserido começa direto no `@media` (sem `\n` inicial)
+- Herda o `\n    ` pré-existente do arquivo automaticamente
+- Termina com `\n${ind}` para reposicionar corretamente o bloco original
+- Ambos (novo e original) ficam com 4 espaços
+
+Ramo `if (ancora)` estava **CORRETO** e não foi tocado.
+
+### Limpeza: Cast de AtRule em addRuleTo
+**Status:** ✅ REMOVIDO
+
+Tentativa de remover o cast:
+```ts
+const last = container.nodes?.at(-1)
+```
+
+Resultado: **Compila limpo.** O tipo `Container` do postcss declara `nodes: Child[] | undefined`, então o cast não era necessário. Removed both the cast and the `AtRule` import.
+
+### Novos testes de indentação
+
+**Teste (a): Desktop-first sem âncora**
+```ts
+it('bloco novo sem âncora (desktop-first) tem indentação correta', () => {
+  // ensureMedia(1200, 'max', ...) em minimo.html
+  // Extrai linhas com @media 1200 e @media 900
+  // Verifica: ambas começam no mesmo column (4 espaços)
+})
+```
+
+**Teste (b): Mobile-first sem âncora**
+```ts
+it('bloco novo sem âncora (mobile-first) tem indentação correta e ordem crescente', () => {
+  // HTML inline com min-width: 600px, 900px
+  // ensureMedia(200, 'min', ...) 
+  // Verifica: 200 < 600 < 900 (ordem crescente)
+  // Verifica: todos têm mesma indentação
+})
+```
+
+Cobertura crítica: `mobile-first` sem âncora **não tinha teste**, era exatamente onde o bug se manifestava.
+
+### Verificações finais
+
+| Comando | Resultado |
+|---------|-----------|
+| `npx vitest run test/server/apply-media.test.ts` | ✓ 7 tests passed |
+| `npm run typecheck` | Clean (sem erros) |
+| `npm test` | Test Files 6 passed \| Tests 36 passed |
+| Compliance check | Sem any/ts-ignore/ts-expect-error |
+
+### Commits
+
+| Hash    | Mensagem |
+|---------|----------|
+| f0e0cd5 | fix(task-6): restaurar posição correta de addRuleTo e corrigir teste |
+| 72acb57 | docs: adicionar seção de revisão e correção |
+| 407bb3c | fix(task-6): corrigir indentação dobrada e remover cast desnecessário |
+
+### Status final
+✅ **APPROVED** — 36/36 testes passando, typecheck limpo, sem violações de compliance, indentação corrigida, cobertura mobile-first completada.
