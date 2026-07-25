@@ -1,0 +1,71 @@
+import type { AtRule, Rule } from 'postcss'
+import type { DocContext } from './load.js'
+
+export type Convention = 'mobile-first' | 'desktop-first' | 'indefinido'
+
+export interface Breakpoint {
+  kind: 'min' | 'max'
+  px: number
+  node: AtRule
+}
+
+export interface ConventionInfo {
+  convention: Convention
+  min: number
+  max: number
+  bps: Breakpoint[]
+}
+
+/** Lê uma media query dimensional em px. Devolve null para tudo que não for isso. */
+export function parseMediaQuery(params: string): { kind: 'min' | 'max'; px: number } | null {
+  const min = /min-width:\s*(\d+)px/.exec(params)
+  if (min) return { kind: 'min', px: Number(min[1]) }
+  const max = /max-width:\s*(\d+)px/.exec(params)
+  if (max) return { kind: 'max', px: Number(max[1]) }
+  return null
+}
+
+/**
+ * Determina se o arquivo é escrito mobile-first ou desktop-first,
+ * contando min-width contra max-width. Empate é 'indefinido'.
+ */
+export function detectConvention(ctx: DocContext): ConventionInfo {
+  let min = 0
+  let max = 0
+  const bps: Breakpoint[] = []
+
+  ctx.root.walkAtRules('media', at => {
+    const parsed = parseMediaQuery(at.params)
+    if (!parsed) return                     // prefers-reduced-motion, print, etc.
+    if (parsed.kind === 'min') min++
+    else max++
+    bps.push({ ...parsed, node: at })
+  })
+
+  const convention: Convention = min > max ? 'mobile-first' : max > min ? 'desktop-first' : 'indefinido'
+  return { convention, min, max, bps }
+}
+
+/** Params do @media que contém a regra, ou null se ela está na raiz. */
+function mediaOf(rule: Rule): string | null {
+  const parent = rule.parent
+  return parent && parent.type === 'atrule' && (parent as AtRule).name === 'media'
+    ? (parent as AtRule).params
+    : null
+}
+
+export function findRule(ctx: DocContext, selector: string, mediaParams: string | null = null): Rule | null {
+  let found: Rule | null = null
+  ctx.root.walkRules(r => {
+    if (!found && r.selector === selector && mediaOf(r) === mediaParams) found = r
+  })
+  return found
+}
+
+export function findMedia(ctx: DocContext, params: string): AtRule | null {
+  let found: AtRule | null = null
+  ctx.root.walkAtRules('media', at => {
+    if (!found && at.params === params) found = at
+  })
+  return found
+}
