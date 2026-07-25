@@ -2850,9 +2850,12 @@ Esperado: PASS, 3 testes. Se falhar, o defeito está nas tasks anteriores — co
 - [ ] **Step 3: Verificação manual no Chrome**
 
 ```bash
+mkdir -p /tmp/pincel-manual
 cp /Users/renankennedy/Projetos/Renanzk/zark-ensaios-landing/index.html /tmp/pincel-manual/index.html
-node --experimental-strip-types src/cli.ts /tmp/pincel-manual/index.html
+npm run pincel -- /tmp/pincel-manual/index.html
 ```
+
+O runner é `vite-node`, não `node --experimental-strip-types`: o resolvedor ESM do Node não remapeia `.js`→`.ts`, e o projeto inteiro usa import com extensão `.js` (exigência de ESM + TypeScript). O `vite-node` já vem com o vitest. O script `pincel` no `package.json` é `"vite-node src/cli.ts --"`.
 
 Confirmar na tela, um a um:
 1. A página abre igual ao original.
