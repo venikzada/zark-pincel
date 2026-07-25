@@ -114,9 +114,10 @@ export class Editor {
     if (ancora) {
       this.ms.appendLeft(abs(this.ctx, ancora.node.source!.end!.offset), bloco)
     } else {
-      // No anchor: insert before first media block. Bloco.slice(1) removes leading \n,
-      // but we need full control: @media directly, then close with \n + indent so
-      // the following media block gets proper positioning.
+      // No anchor: insert before first existing @media block.
+      // The insertion offset already points after the whitespace that precedes @media in the file,
+      // so we cannot add indentation at the start. Instead, we build @media directly and close
+      // with \n${ind} to reposition the original block correctly.
       this.ms.appendRight(
         abs(this.ctx, primeiro.node.source!.start!.offset),
         `@media ${params} {\n${ind}  ${selector} { ${body} }\n${ind}}\n${ind}`,

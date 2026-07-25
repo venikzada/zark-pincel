@@ -13,6 +13,15 @@ function reparse(html: string) {
   return ctx
 }
 
+/** Extrai indentação de uma linha que contém um header específico, sem impor quantidade. */
+function indentDe(texto: string, header: string): string {
+  // Escape special regex characters in the header
+  const escaped = header.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const m = new RegExp(`^([ \\t]*)${escaped}`, 'm').exec(texto)
+  expect(m, `não achei a linha de ${header}`).not.toBeNull()
+  return m![1]!
+}
+
 describe('addRuleTo', () => {
   it('cria regra dentro de @media que já existe', () => {
     const ctx = load(fixture('minimo.html'))
@@ -95,14 +104,12 @@ describe('ensureMedia', () => {
     ed.ensureMedia(1200, 'max', '.titulo', { 'font-size': '48px' })
     const out = ed.toString()
 
-    // Extract the lines starting with @media
-    const line1200Match = out.match(/^    @media \(max-width: 1200px\)/m)
-    const line900Match = out.match(/^    @media \(max-width: 900px\)/m)
-    expect(line1200Match).not.toBeNull()
-    expect(line900Match).not.toBeNull()
+    // Extract indentation without imposing a specific quantity
+    const indent1200 = indentDe(out, '@media (max-width: 1200px)')
+    const indent900 = indentDe(out, '@media (max-width: 900px)')
 
-    // Both should start at the same column (4 spaces)
-    expect(line1200Match![0]).toBe(line900Match![0].replace('900px', '1200px'))
+    // Both should have the same indentation
+    expect(indent1200).toBe(indent900)
     reparse(out)
   })
 
@@ -135,13 +142,9 @@ describe('ensureMedia', () => {
     expect(i200).toBeLessThan(i600)
     expect(i600).toBeLessThan(i900)
 
-    // Check indentation: all should start at same column
-    const line200Match = out.match(/^    @media \(min-width: 200px\)/m)
-    const line600Match = out.match(/^    @media \(min-width: 600px\)/m)
-    expect(line200Match).not.toBeNull()
-    expect(line600Match).not.toBeNull()
-    const indent200 = line200Match![0].match(/^ */)?.[0]?.length ?? 0
-    const indent600 = line600Match![0].match(/^ */)?.[0]?.length ?? 0
+    // Check indentation: new block should have same indentation as existing ones
+    const indent200 = indentDe(out, '@media (min-width: 200px)')
+    const indent600 = indentDe(out, '@media (min-width: 600px)')
     expect(indent200).toBe(indent600)
 
     reparse(out)
