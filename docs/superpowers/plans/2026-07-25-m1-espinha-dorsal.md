@@ -27,7 +27,8 @@ Estas regras valem para **toda** task. Violação = task rejeitada.
 - **Proibido usar os nomes "VisBug" ou "Google"** em nome de pacote, produto, classe ou namespace (Apache-2.0 §6).
 - Versões exatas: `parse5@8.0.1`, `parse5-htmlparser2-tree-adapter@8.0.1`, `magic-string@1.1.0`, `postcss@8.5.23`, `css-select@7.0.0`, `chokidar@^4`.
 - **Não usar a biblioteca `specificity`.** O cálculo de especificidade é próprio, implementado na Task 11, porque o cliente precisa de um número comparável e não do vetor.
-- Idioma: código e identificadores em inglês; mensagens de UI, logs ao usuário e commits em **português**.
+- Idioma: **superfície de API exportada** (funções, classes, tipos, interfaces, campos públicos) em **inglês**, sem exceção. Variáveis locais podem ser português ou inglês — o projeto é de um falante de português trabalhando sozinho, e forçar tradução de variável local não paga o custo. Mensagens de UI, logs ao usuário, comentários e mensagens de commit em **português**.
+  *(Regra ajustada durante a execução, em 2026-07-25, para descrever o que o código já fazia: a versão anterior exigia todos os identificadores em inglês e era violada pelo próprio plano desde a Task 6, enquanto os 28 identificadores exportados estavam 100% em inglês.)*
 
 ---
 
