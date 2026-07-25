@@ -50,4 +50,33 @@ describe('writeAtomic', () => {
     writeAtomic(file, VALIDO.replace('red', 'blue'), sha(VALIDO))
     expect(readdirSync(dir)).toEqual(['index.html'])
   })
+
+  it('não deixa arquivo temporário para trás quando recusa por sha divergente', () => {
+    writeFileSync(file, VALIDO.replace('red', 'green'))
+    try { writeAtomic(file, VALIDO.replace('red', 'blue'), sha(VALIDO)) } catch { /* esperado */ }
+    expect(readdirSync(dir)).toEqual(['index.html'])
+  })
+
+  it('não deixa arquivo temporário para trás quando recusa por CSS quebrado', () => {
+    try { writeAtomic(file, QUEBRADO, sha(VALIDO)) } catch { /* esperado */ }
+    expect(readdirSync(dir)).toEqual(['index.html'])
+  })
+
+  // Achado da revisão (Important): a guarda de sha precisa ser reconferida
+  // imediatamente antes do rename, para reduzir a janela TOCTOU entre a
+  // conferência de entrada e a escrita. Isso já foi implementado em
+  // writeAtomic (ver src/server/write.ts). Provar isso em teste exige injetar
+  // uma escrita externa NO MEIO da chamada síncrona a writeAtomic — e como a
+  // função é inteiramente síncrona, a única forma de interceptar esse meio é
+  // fazer spy/mock de uma das funções de 'node:fs' que ela chama internamente
+  // (ex. writeFileSync) para, como efeito colateral, mutar o arquivo real
+  // antes de deixar a chamada original prosseguir. Não há como interceptar o
+  // meio da execução sem isso — não existe ponto de suspensão em uma função
+  // 100% síncrona de thread único. Por instrução explícita do revisor
+  // ("prefiro um teste ausente e declarado a um teste que finge testar"),
+  // este teste fica declarado como pendente em vez de implementado com mock
+  // de fs sem autorização prévia.
+  it.todo(
+    'recusa (409) quando o arquivo muda no disco DEPOIS do sha inicial mas ANTES do rename — requer mock de node:fs para interceptar o meio de uma chamada síncrona; não implementado nesta rodada, ver task-8-report.md'
+  )
 })
