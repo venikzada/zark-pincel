@@ -340,4 +340,131 @@ git add src/server/policy.ts test/server/policy.test.ts
 git commit -m "feat: política de gravação em 4 níveis com contagem de alvos"
 ```
 
-Hash e confirmação registrados na resposta final ao controlador.
+Hash: `98d32d8`. Relatório desta rodada commitado separadamente em `e710cb8`
+(seguindo o padrão já estabelecido no repositório de commitar
+`taskN-report.md` como `docs:` à parte, force-adicionado por estar sob
+`.superpowers/` no `.gitignore`).
+
+## Rodada de revisão — dois achados Important (cobertura, não lógica)
+
+A revisão aprovou a implementação e a fidelidade da adjudicação anterior,
+mas apontou dois achados Important: em ambos **o código estava certo**, só
+a cobertura de teste é que não exercitava a guarda de verdade. Não toquei
+em `src/server/policy.ts` nem no fixture nesta rodada — confirmado por
+`git diff` vazio nos dois antes de commitar.
+
+### Achado 1 — `'nunca escreve !important'` nunca enviava `!important`
+
+O teste original passava `value: '34px'` e conferia que a saída não continha
+`!important` — verdade trivial, já que ninguém pediu isso. A guarda em
+`execute()` (`if (req.value.includes('!important')) throw ...`) ficava sem
+nenhuma cobertura de que ela de fato dispara.
+
+Mantive o teste original (edição normal não introduz `!important` — cobre um
+lado) e acrescentei um teste irmão, `'rejeita !important lançando, em vez de
+silenciosamente gravar'`, que chama `execute` com `value: '34px !important'`
+e assere `toThrow()` — cobre o outro lado, exercitando a guarda de verdade.
+
+### Achado 2 — teste de nível 3 não alcançava `ensureMedia`
+
+O teste de nível 3 existente usa `media: '(max-width: 600px)'`, que já
+existe no fixture — então `execute` entra por `findMedia` → `addRuleTo` e
+nunca chega em `ensureMedia`/`parseMediaQuery`. Mantive esse teste como
+estava (ele prova corretamente a não contaminação da regra da raiz) e
+acrescentei dois testes novos:
+
+**(a)** `'nível 3 num @media que ainda não existe: ensureMedia cria o bloco
+na posição certa'` — pede `.titulo` com `media: '(max-width: 480px)'`
+(ausente do fixture) e `prop: 'font-size'`. Roda `execute` de ponta a ponta
+e assere: existe `@media (max-width: 480px)` na saída com `.titulo` e
+`font-size: 18px` dentro; a ordem dos três blocos no arquivo final é
+900 → 600 → 480 (`i900 < i600 < i480`), coerente com a convenção
+desktop-first detectada em `detectConvention`; e o resultado reparseia.
+Rodei o teste e ele passou de primeira — confirma que `ensureMedia` (Task 6,
+já commitada) ancora corretamente o novo bloco de 480px logo após o de
+600px (o `bp` imediatamente maior), sem precisar de nenhum ajuste na
+implementação.
+
+**(b)** `'media query não dimensional é recusada — nunca recebe escrita
+automática'` — pede `.titulo` com `media: '(prefers-color-scheme: dark)'`.
+`decide()` retorna nível 3 corretamente (nenhuma regra `.titulo` existe sob
+essa media, então `findRule` não encontra nada). `execute()` então cai no
+ramo `create-rule` com `d.media !== null`; `findMedia` não encontra o bloco
+(não existe no fixture); `parseMediaQuery('(prefers-color-scheme: dark)')`
+devolve `null` (não é `min-width`/`max-width` em px); a guarda
+`if (!parsed) throw ...` dispara. Assere `execute(...)` lança — prova que a
+ferramenta nunca escreve automaticamente dentro de uma media query que não
+seja dimensional.
+
+### Menores, aplicados porque saíram baratos
+
+- `countTargets`: novo teste `'seletor sintaticamente inválido devolve 0 em
+  vez de lançar'`, usando o seletor quebrado `:::inválido[` — assere que não
+  lança e que devolve `0`, fechando cobertura do ramo `catch`.
+- `decide` nível 4: acrescentada `expect(d.targets).toBe(0)` dentro do
+  `if (d.kind === 'inline')` já existente (o `targetSelector` da requisição
+  é `''`, e `countTargets` devolve `0` para seletor vazio sem precisar
+  chamar `CSSselect`).
+
+### Saída real dos quatro comandos, depois desta rodada
+
+**1. `npx vitest run test/server/policy.test.ts`**
+
+```
+ ✓ test/server/policy.test.ts (14 tests) 9ms
+
+ Test Files  1 passed (1)
+      Tests  14 passed (14)
+```
+
+(10 testes da rodada anterior + 4 novos desta rodada — !important-throws,
+ensureMedia-novo-bloco, media-não-dimensional-recusada,
+countTargets-seletor-inválido — todos verdes na primeira execução, sem
+nenhum ajuste de implementação.)
+
+**2. `npm run typecheck`**
+
+```
+> zark-pincel@0.1.0 typecheck
+> tsc --noEmit
+```
+
+(saída vazia — limpo)
+
+**3. `npm test`**
+
+```
+ ✓ test/fixtures.test.ts (2 tests) 3ms
+ ✓ test/server/css-offsets.test.ts (8 tests) 4ms
+ ✓ test/server/load.test.ts (4 tests) 23ms
+ ✓ test/server/convention.test.ts (7 tests) 31ms
+ ✓ test/server/apply-media.test.ts (7 tests) 30ms
+ ✓ test/server/apply-decl.test.ts (8 tests) 28ms
+ ✓ test/server/policy.test.ts (14 tests) 25ms
+
+ Test Files  7 passed (7)
+      Tests  50 passed (50)
+```
+
+**4. `grep -rnE "as any|: any\b|@ts-ignore|@ts-expect-error" src/ test/`**
+
+```
+(sem saída — grep devolveu exit code 1, sem nenhuma ocorrência)
+```
+
+### Verificação de escopo antes de commitar
+
+```
+$ git diff -- src/server/policy.ts
+(vazio)
+$ git diff -- test/fixtures/minimo.html
+(vazio)
+$ git status --short
+ M test/server/policy.test.ts
+```
+
+Só `test/server/policy.test.ts` foi tocado nesta rodada, como instruído.
+
+### Commit desta rodada
+
+Hash e mensagem registrados na resposta final ao controlador.
