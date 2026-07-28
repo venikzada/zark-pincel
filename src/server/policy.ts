@@ -64,12 +64,17 @@ const PADRAO_IMPORTANTE = /!\s*important/i
 
 /**
  * Barreira de saneamento na FRONTEIRA do execute — antes de qualquer
- * ramo da política chegar a interpolar o texto no Editor. `prop` e `value`
- * chegam do WebSocket (superfície real a partir do M2: cor, tipografia,
- * espaçamento); tratar como texto confiável e interpolar direto é a mesma
- * classe de defeito que este produto existe para eliminar.
+ * ramo da política chegar a interpolar o texto no Editor. `prop`, `value` e
+ * `selector` chegam do WebSocket (superfície real a partir do M2: cor,
+ * tipografia, espaçamento); tratar como texto confiável e interpolar direto
+ * é a mesma classe de defeito que este produto existe para eliminar.
+ * `selector` tem a mesma exposição que `prop`/`value`: é interpolado cru em
+ * `addRuleTo` (`${selector} { ${body} }`) — um `;`/`{`/`}` ali abriria ou
+ * fecharia bloco tão livremente quanto em `value` (achado 2 da revisão).
+ * `targetSelector` NÃO passa por aqui: só alimenta CSSselect.selectAll para
+ * contar alvos, nunca é interpolado em CSS escrito no arquivo.
  */
-function validarCampo(campo: 'prop' | 'value', texto: string): void {
+function validarCampo(campo: 'prop' | 'value' | 'selector', texto: string): void {
   if (CARACTERES_DE_FRONTEIRA_CSS.test(texto)) {
     throw new Error(
       `${campo} contém caractere proibido pela política de gravação (; { ou }): ${JSON.stringify(texto)}`,
@@ -82,6 +87,7 @@ function validarCampo(campo: 'prop' | 'value', texto: string): void {
 
 /** Aplica a decisão no Editor. Nunca escreve !important. */
 export function execute(ed: Editor, ctx: DocContext, req: PatchRequest, d: Decision): void {
+  validarCampo('selector', req.selector)
   validarCampo('prop', req.prop)
   validarCampo('value', req.value)
 

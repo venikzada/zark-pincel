@@ -216,4 +216,25 @@ describe('execute — barreira de saneamento de prop/value na fronteira (I3)', (
       expect(() => execute(new Editor(ctx), ctx, req, decide(ctx, req))).not.toThrow()
     }
   })
+
+  // achado 2 da revisão: selector vem da MESMA superfície de WebSocket que
+  // prop/value e é interpolado cru em addRuleTo (`${selector} { ${body} }`)
+  // — a mesma exposição, sem barreira nenhuma.
+  it('rejeita selector com ; escondendo uma declaração extra', () => {
+    const req = reqBase({ selector: '.titulo; evil', prop: 'text-wrap', value: 'balance' })
+    expect(() => execute(new Editor(ctx), ctx, req, decide(ctx, req))).toThrow(/proibido pela política/)
+  })
+
+  it('rejeita selector tentando fechar/abrir um bloco novo com { e }', () => {
+    const req = reqBase({ selector: '.titulo } .x { color: red', prop: 'text-wrap', value: 'balance' })
+    expect(() => execute(new Editor(ctx), ctx, req, decide(ctx, req))).toThrow(/proibido pela política/)
+  })
+
+  it('selectores LEGÍTIMOS do acervo real continuam passando — combinador, pseudo-classe, atributo e lista', () => {
+    const legitimos = ['.hero h1', '.card:nth-child(2)', 'a[href^="#"]', '.a, .b']
+    for (const selector of legitimos) {
+      const req = reqBase({ selector, targetSelector: selector, prop: 'font-size', value: '10px' })
+      expect(() => execute(new Editor(ctx), ctx, req, decide(ctx, req))).not.toThrow()
+    }
+  })
 })
