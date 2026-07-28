@@ -19,8 +19,3 @@ Ainda não: cor, espaçamento, texto, estrutura, arrastar, handoff para IA. Ver 
 ## Limite conhecido
 
 Elemento criado por JavaScript não existe no arquivo fonte, logo não pode ser editado. O overlay bloqueia a seleção e explica.
-
-## Créditos
-
-Contém código de [ProjectVisBug](https://github.com/GoogleChromeLabs/ProjectVisBug) (Apache-2.0) — ver `third_party/visbug/`. Não afiliado ao Google.
-Contém código de [ClickDeck](https://github.com/ningsiii/ClickDeck) (MIT).
