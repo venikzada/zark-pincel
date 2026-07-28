@@ -2,14 +2,17 @@ import { build } from 'esbuild'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-const ENTRADA_PADRAO = join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'overlay.ts')
+const ENTRADA_PADRAO = join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'bootstrap.ts')
 
 /**
- * Empacota o overlay (TypeScript, com import relativo para cascade.ts) num
- * único módulo ES pronto para rodar no navegador. O navegador não executa
- * TypeScript nem resolve import de módulo local sozinho — o esbuild resolve
- * e embute tudo num arquivo só, com os tipos já apagados (checagem de tipo
- * continua sendo papel do `tsc`, que roda separado).
+ * Empacota o bootstrap do overlay (TypeScript, com imports relativos para
+ * overlay.ts/cascade.ts) num único módulo ES pronto para rodar no navegador.
+ * bootstrap.ts é o ENTRYPOINT real: é ele quem cria o host/shadow root, abre
+ * o WebSocket e chama montarOverlay — overlay.ts sozinho só define funções,
+ * nunca se monta. O navegador não executa TypeScript nem resolve import de
+ * módulo local sozinho — o esbuild resolve e embute tudo num arquivo só, com
+ * os tipos já apagados (checagem de tipo continua sendo papel do `tsc`, que
+ * roda separado).
  */
 export async function bundleOverlay(entry?: string): Promise<string> {
   const resultado = await build({

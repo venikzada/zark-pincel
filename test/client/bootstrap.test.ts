@@ -1,0 +1,314 @@
+// @vitest-environment happy-dom
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { bootstrap, type Bootstrap, type WebSocketLike } from '../../src/client/bootstrap.js'
+import type { StampedRule } from '../../src/server/stamp.js'
+
+/**
+ * Socket falso: objeto real com `send` espionado, NÃO um mock da classe
+ * global WebSocket. `receberDoServidor` simula uma mensagem chegando pela
+ * rede, entregando ao callback que bootstrap.ts registrou via onMessage.
+ */
+function criarSocketFalso(): { socket: WebSocketLike; receberDoServidor: (msg: unknown) => void } {
+  let ouvinte: ((dado: string) => void) | null = null
+  const socket: WebSocketLike = {
+    send: vi.fn(),
+    onMessage: cb => { ouvinte = cb },
+  }
+  return {
+    socket,
+    receberDoServidor: msg => ouvinte?.(JSON.stringify(msg)),
+  }
+}
+
+const definirGlobaisZk = (rules: StampedRule[], sha: string): void => {
+  const w = window as unknown as { __ZK_RULES: StampedRule[]; __ZK_SHA: string }
+  w.__ZK_RULES = rules
+  w.__ZK_SHA = sha
+}
+
+/** Forma do envelope de patch que overlay.ts monta antes de mandar pro socket. */
+interface PatchEnviado {
+  type: 'patch'
+  sha: string
+  confirmMultiple?: boolean
+  req: { selector: string; prop: string; value: string; media: string | null; targetSelector: string }
+}
+
+/**
+ * Lê e faz parse da N-ésima mensagem que o overlay mandou pro socket falso.
+ * `mock.calls[indice]` pode ser `undefined` sob `noUncheckedIndexedAccess` —
+ * checagem real (não `!`) porque um índice fora do range é um erro de teste
+ * genuíno, não um caso que devêssemos silenciar.
+ */
+function mensagemEnviada(socket: WebSocketLike, indice: number): PatchEnviado {
+  const chamada = (socket.send as ReturnType<typeof vi.fn>).mock.calls[indice]
+  if (!chamada) throw new Error(`o socket falso não recebeu uma chamada de índice ${indice}`)
+  const [corpo] = chamada
+  if (typeof corpo !== 'string') throw new Error('corpo enviado pro socket não é string')
+  // Cast nomeado: essa é a forma exata que overlay.ts monta antes de chamar
+  // `enviar` (não é dado de rede não confiável — aquele já é validado do
+  // lado do servidor, em serve.ts/ehPatch); aqui é só teste lendo de volta o
+  // que o próprio código sob teste produziu.
+  return JSON.parse(corpo) as PatchEnviado
+}
+
+/** Dispara um clique real (bubbles+composed) no elemento indicado. */
+const clicarEm = (el: Element, coords: { clientX: number; clientY: number } = { clientX: 0, clientY: 0 }): void => {
+  el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, composed: true, ...coords }))
+}
+
+// Cada teste monta sua própria instância em `document`; sem desmontar entre
+// testes, os listeners de 'click'/'mousemove' de instâncias anteriores
+// continuam ativos e um deles chamando e.stopPropagation() (no ramo "clique
+// na página") aborta a propagação ANTES do teste atual alcançar o botão real
+// — é o mesmo `document` global reutilizado por toda a suíte.
+const montadas: Bootstrap[] = []
+const montar = (deps: Parameters<typeof bootstrap>[0]): Bootstrap => {
+  const b = bootstrap(deps)
+  montadas.push(b)
+  return b
+}
+
+beforeEach(() => {
+  document.body.innerHTML = ''
+  definirGlobaisZk([], 'sha-inicial')
+})
+
+afterEach(() => {
+  for (const b of montadas.splice(0)) {
+    b.overlay.destruir()
+    b.host.remove()
+  }
+})
+
+describe('montagem', () => {
+  it('cria um host no body com shadow root, e o painel existe dentro dele', () => {
+    const { socket } = criarSocketFalso()
+    const { host, root } = montar({ criarSocket: () => socket })
+
+    expect(document.body.contains(host)).toBe(true)
+    expect(host.shadowRoot).toBe(root)
+    expect(root.querySelector('.painel')).not.toBeNull()
+  })
+})
+
+describe('seleção e round-trip de clique', () => {
+  it('clicar num elemento carimbado seleciona, e o botão A+ envia um patch de font-size bem formado', () => {
+    document.body.innerHTML = `<h1 data-zk-id="1" id="t">Título</h1>`
+    const alvo = document.getElementById('t')!
+    const { socket, } = criarSocketFalso()
+    const { host, root } = montar({ criarSocket: () => socket })
+
+    // 1. clique no elemento da página seleciona
+    document.elementFromPoint = () => alvo
+    clicarEm(document.body)
+    const botaoMais = root.getElementById('mais')
+    expect(botaoMais).not.toBeNull()
+
+    // 2. clique no botão A+ do painel — em navegador real, elementFromPoint
+    // nesse ponto retargeta pro HOST (é isso que o defeito (a) corrige)
+    document.elementFromPoint = () => host
+    clicarEm(botaoMais!)
+
+    expect(socket.send).toHaveBeenCalledTimes(1)
+    const enviado = mensagemEnviada(socket, 0)
+    expect(enviado).toMatchObject({
+      type: 'patch',
+      sha: 'sha-inicial',
+      req: { prop: 'font-size', targetSelector: '#t', selector: '#t', media: null },
+    })
+    expect(enviado.req.value).toMatch(/^\d+px$/)
+  })
+})
+
+describe('defeito (a) — clique no painel não é tratado como clique na página', () => {
+  // Esta é a prova isolada do defeito: se a guarda voltar a ser
+  // `root.contains(sob)`, o clique no botão nunca chega ao próprio listener
+  // do botão (o listener de `document` em fase de captura chama
+  // e.stopPropagation() antes) e `send` nunca é chamado.
+  it('o clique no botão A+ chega ao listener do botão (send é chamado)', () => {
+    document.body.innerHTML = `<h1 data-zk-id="1" id="t">Título</h1>`
+    const alvo = document.getElementById('t')!
+    const { socket } = criarSocketFalso()
+    const { host, root } = montar({ criarSocket: () => socket })
+
+    document.elementFromPoint = () => alvo
+    clicarEm(document.body)
+
+    document.elementFromPoint = () => host
+    clicarEm(root.getElementById('mais')!)
+
+    expect(socket.send).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('defeito (b) — sha é atualizado a cada ok', () => {
+  it('o próximo patch enviado carrega o sha novo devolvido pelo `ok`, não o inicial', () => {
+    document.body.innerHTML = `<h1 data-zk-id="1" id="t">Título</h1>`
+    const alvo = document.getElementById('t')!
+    const { socket, receberDoServidor } = criarSocketFalso()
+    const { host, root } = montar({ criarSocket: () => socket })
+
+    document.elementFromPoint = () => alvo
+    clicarEm(document.body)
+
+    document.elementFromPoint = () => host
+    clicarEm(root.getElementById('mais')!)
+    expect(socket.send).toHaveBeenCalledTimes(1)
+    const primeiro = mensagemEnviada(socket, 0)
+    expect(primeiro.sha).toBe('sha-inicial')
+
+    // servidor confirma e devolve sha novo
+    receberDoServidor({ type: 'ok', sha: 'sha-novo', level: 1, targets: 1 })
+
+    // segunda edição — precisa carregar o sha NOVO
+    clicarEm(root.getElementById('mais')!)
+    expect(socket.send).toHaveBeenCalledTimes(2)
+    const segundo = mensagemEnviada(socket, 1)
+    expect(segundo.sha).toBe('sha-novo')
+  })
+})
+
+describe('defeito (c) — confirm mostra diálogo e não grava sozinho', () => {
+  it('exibe a contagem de elementos atingidos e não reenvia nada até o usuário decidir', () => {
+    document.body.innerHTML = `<div data-zk-id="1" class="card">a</div>`
+    const alvo = document.querySelector('.card')!
+    const { socket, receberDoServidor } = criarSocketFalso()
+    const { host, root } = montar({ criarSocket: () => socket })
+
+    document.elementFromPoint = () => alvo
+    clicarEm(document.body)
+    document.elementFromPoint = () => host
+    clicarEm(root.getElementById('mais')!)
+    expect(socket.send).toHaveBeenCalledTimes(1)
+
+    // servidor pede confirmação — regra .card atinge 8 elementos no acervo real
+    receberDoServidor({ type: 'confirm', targets: 8, selector: '.card', level: 2 })
+
+    expect(root.querySelector('.painel')?.textContent).toContain('8')
+    expect(root.querySelector('.painel')?.textContent).toContain('elementos')
+    // nada foi reenviado só por receber o confirm — sem default silencioso
+    expect(socket.send).toHaveBeenCalledTimes(1)
+
+    const botaoMudarTodos = root.getElementById('mudar-todos')
+    expect(botaoMudarTodos).not.toBeNull()
+
+    clicarEm(botaoMudarTodos!)
+
+    expect(socket.send).toHaveBeenCalledTimes(2)
+    const primeiro = mensagemEnviada(socket, 0)
+    const reenviado = mensagemEnviada(socket, 1)
+    // é o MESMO patch, só com confirmMultiple:true a mais
+    expect(reenviado.req).toEqual(primeiro.req)
+    expect(reenviado.confirmMultiple).toBe(true)
+  })
+
+  it('cancelar descarta o confirm e não reenvia nada', () => {
+    document.body.innerHTML = `<div data-zk-id="1" class="card">a</div>`
+    const alvo = document.querySelector('.card')!
+    const { socket, receberDoServidor } = criarSocketFalso()
+    const { host, root } = montar({ criarSocket: () => socket })
+
+    document.elementFromPoint = () => alvo
+    clicarEm(document.body)
+    document.elementFromPoint = () => host
+    clicarEm(root.getElementById('mais')!)
+    expect(socket.send).toHaveBeenCalledTimes(1)
+
+    receberDoServidor({ type: 'confirm', targets: 8, selector: '.card', level: 2 })
+    clicarEm(root.getElementById('cancelar')!)
+
+    expect(socket.send).toHaveBeenCalledTimes(1)   // nenhum reenvio
+    // volta a mostrar a seleção normal (com os botões A-/A+)
+    expect(root.getElementById('mais')).not.toBeNull()
+  })
+})
+
+describe('defeito (d) — feedback visual, erro e avisoGit aparecem na tela', () => {
+  it('ao receber ok, aplica o valor no elemento (removível, via style inline) e mostra confirmação', () => {
+    document.body.innerHTML = `<h1 data-zk-id="1" id="t">Título</h1>`
+    const alvo = document.getElementById('t')!
+    const { socket, receberDoServidor } = criarSocketFalso()
+    const { host, root } = montar({ criarSocket: () => socket })
+
+    document.elementFromPoint = () => alvo
+    clicarEm(document.body)
+    document.elementFromPoint = () => host
+    clicarEm(root.getElementById('mais')!)
+
+    receberDoServidor({ type: 'ok', sha: 'sha-novo', level: 1, targets: 1 })
+
+    expect(alvo.style.fontSize).not.toBe('')
+    expect(root.querySelector('.painel')?.textContent).toContain('salvo')
+
+    // é removível: não é atributo/classe do autor, é só style inline. Ao
+    // remover a única propriedade inline, happy-dom (como browsers reais
+    // costumam fazer também) pode até apagar o atributo `style` inteiro —
+    // por isso o `?? ''`: null (atributo sumiu) é tão "removido" quanto uma
+    // string vazia, e ambos satisfazem "não sobrou font-size".
+    alvo.style.removeProperty('font-size')
+    expect(alvo.getAttribute('style') ?? '').not.toContain('font-size')
+  })
+
+  it('ao receber ok com múltiplos alvos, aplica o valor em TODOS os elementos atingidos (e se tiver mais de um?)', () => {
+    document.body.innerHTML = `
+      <div data-zk-id="1" class="card">a</div>
+      <div data-zk-id="2" class="card">b</div>`
+    // querySelectorAll<HTMLElement> — não um cast, é o parâmetro genérico
+    // padrão da própria API DOM — para poder ler `.style` nos elementos.
+    const [c1, c2] = document.querySelectorAll<HTMLElement>('.card')
+    const { socket, receberDoServidor } = criarSocketFalso()
+    const { host, root } = montar({ criarSocket: () => socket })
+
+    document.elementFromPoint = () => c1!
+    clicarEm(document.body)
+    document.elementFromPoint = () => host
+    clicarEm(root.getElementById('mais')!)
+
+    receberDoServidor({ type: 'confirm', targets: 2, selector: '.card', level: 2 })
+    clicarEm(root.getElementById('mudar-todos')!)
+    receberDoServidor({ type: 'ok', sha: 'sha-novo', level: 2, targets: 2 })
+
+    expect(c1!.style.fontSize).not.toBe('')
+    expect(c2!.style.fontSize).not.toBe('')
+    expect(c1!.style.fontSize).toBe(c2!.style.fontSize)
+  })
+
+  it('ao receber avisoGit, mostra o aviso no painel', () => {
+    document.body.innerHTML = `<h1 data-zk-id="1" id="t">Título</h1>`
+    const alvo = document.getElementById('t')!
+    const { socket, receberDoServidor } = criarSocketFalso()
+    const { host, root } = montar({ criarSocket: () => socket })
+
+    document.elementFromPoint = () => alvo
+    clicarEm(document.body)
+    document.elementFromPoint = () => host
+    clicarEm(root.getElementById('mais')!)
+
+    receberDoServidor({
+      type: 'ok', sha: 'sha-novo', level: 1, targets: 1,
+      avisoGit: 'edição salva, mas o commit do git falhou: not a git repository',
+    })
+
+    expect(root.querySelector('.painel')?.textContent).toContain('commit do git falhou')
+  })
+
+  it('ao receber error, mostra a mensagem no painel', () => {
+    const { socket, receberDoServidor } = criarSocketFalso()
+    const { root } = montar({ criarSocket: () => socket })
+
+    receberDoServidor({ type: 'error', message: '!important é proibido pela política de gravação' })
+
+    expect(root.querySelector('.painel')?.textContent).toContain('proibido pela política de gravação')
+  })
+
+  it('ao receber conflict, avisa que o arquivo mudou e a página precisa recarregar', () => {
+    const { socket, receberDoServidor } = criarSocketFalso()
+    const { root } = montar({ criarSocket: () => socket })
+
+    receberDoServidor({ type: 'conflict' })
+
+    const texto = root.querySelector('.painel')?.textContent ?? ''
+    expect(texto.toLowerCase()).toContain('recarregue')
+  })
+})

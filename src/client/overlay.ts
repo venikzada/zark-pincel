@@ -1,5 +1,6 @@
-import { activeMedia, resolveGoverning } from './cascade.js'
+import { activeMedia, resolveGoverning, type Governing } from './cascade.js'
 import type { StampedRule } from '../server/stamp.js'
+import type { PatchRequest } from '../server/policy.js'
 
 const CLASSES_INTERNAS = /^zk-/
 
@@ -49,10 +50,76 @@ export function seletorDe(el: Element): string {
   return el.tagName.toLowerCase()
 }
 
-/** Monta a UI dentro do shadow root. Chamado só no navegador. */
-export function montarOverlay(root: ShadowRoot, enviar: (m: unknown) => void): void {
+/**
+ * Envelope enviado ao servidor a cada edição — espelha estruturalmente o
+ * `ClientMsg` interno de serve.ts (não importado daqui porque não é
+ * exportado por aquele módulo; os dois lados só combinam por JSON).
+ */
+interface PatchEnvelope {
+  type: 'patch'
+  req: PatchRequest
+  sha: string
+  confirmMultiple?: boolean
+}
+
+/** Respostas possíveis do servidor, na forma do protocolo descrito em serve.ts. */
+export type ServerMsg =
+  | { type: 'ok'; sha: string; level: number; targets: number; avisoGit?: string }
+  | { type: 'confirm'; targets: number; selector: string; level: number }
+  | { type: 'conflict' }
+  | { type: 'error'; message: string }
+
+/**
+ * Guarda de tipo real na fronteira que recebe dado do WebSocket (mensagem do
+ * servidor). O `as Record<string, unknown>` só acontece depois de já termos
+ * confirmado via `typeof`/`null` que o valor é objeto — mesmo padrão do
+ * `ehPatch` em serve.ts, no lado inverso do protocolo.
+ */
+function ehRespostaServidor(v: unknown): v is ServerMsg {
+  if (typeof v !== 'object' || v === null) return false
+  const m = v as Record<string, unknown>
+  switch (m.type) {
+    case 'ok':
+      return typeof m.sha === 'string'
+        && typeof m.level === 'number'
+        && typeof m.targets === 'number'
+        && (m.avisoGit === undefined || typeof m.avisoGit === 'string')
+    case 'confirm':
+      return typeof m.targets === 'number' && typeof m.selector === 'string' && typeof m.level === 'number'
+    case 'conflict':
+      return true
+    case 'error':
+      return typeof m.message === 'string'
+    default:
+      return false
+  }
+}
+
+/** Alça devolvida por montarOverlay — bootstrap.ts usa para repassar cada mensagem que chega do WebSocket. */
+export interface AlcaOverlay {
+  receberResposta(msg: unknown): void
+  /** Remove os listeners globais montados em `document`. Usado em teste para isolar cada montagem. */
+  destruir(): void
+}
+
+/**
+ * Monta a UI dentro do shadow root. Chamado só no navegador (por
+ * bootstrap.ts, que cria o host/shadow root e o WebSocket).
+ *
+ * Recebe só o ShadowRoot — não um parâmetro extra de host — porque
+ * `ShadowRoot.host` já é a referência nativa e sempre presente ao elemento
+ * hospedeiro (toda shadow root criada por `attachShadow` tem host); duplicar
+ * isso como segundo parâmetro só criaria uma segunda fonte de verdade que
+ * poderia divergir da primeira.
+ */
+export function montarOverlay(root: ShadowRoot, enviar: (m: unknown) => void): AlcaOverlay {
+  const host = root.host
+
   const rules = (window as unknown as { __ZK_RULES: StampedRule[] }).__ZK_RULES
-  const sha = (window as unknown as { __ZK_SHA: string }).__ZK_SHA
+  // sha mutável: o servidor devolve o sha novo em cada `ok` e o cliente
+  // precisa acompanhar — senão a segunda edição da sessão sempre vira
+  // `conflict` porque comparamos contra um sha que já ficou velho.
+  let sha = (window as unknown as { __ZK_SHA: string }).__ZK_SHA
 
   const style = document.createElement('style')
   style.textContent = `
@@ -76,21 +143,69 @@ export function montarOverlay(root: ShadowRoot, enviar: (m: unknown) => void): v
   root.append(style, contorno, painel)
 
   let alvo: Element | null = null
+  let govAtual: Governing | null = null
+  let mediaAtual: string | null = null
+  // Guarda o último patch efetivamente enviado — precisa para (1) reenviar
+  // com confirmMultiple:true quando o servidor pede confirmação e (2) para
+  // aplicar o feedback visual imediato quando a resposta `ok` chega.
+  let ultimoEnvio: PatchEnvelope | null = null
 
-  document.addEventListener('mousemove', e => {
+  /**
+   * (Re)desenha o painel de seleção normal — usado após clicar num elemento,
+   * ao cancelar um `confirm`, e ao receber `ok` (mantendo os botões A-/A+
+   * ativos: a edição é um stepper, o usuário espera poder continuar
+   * ajustando o mesmo elemento sem precisar clicar nele de novo).
+   * `mensagem` é um bloco HTML opcional prefixado no topo (confirmação/aviso).
+   */
+  const renderizarSelecao = (mensagem = ''): void => {
+    if (!alvo) return
+    const elAtual = alvo
+    const atualFontSize = getComputedStyle(elAtual).fontSize
+
+    painel.innerHTML = `
+      ${mensagem}
+      <div><b>${seletorDe(elAtual)}</b></div>
+      <div>font-size: ${atualFontSize}</div>
+      <div>regra: ${govAtual ? govAtual.selector : '(nenhuma — vai criar)'}</div>
+      <div>${mediaAtual ? `● ${mediaAtual}` : '● desktop (regra base)'}</div>
+      <div style="margin-top:8px"><button id="menos">A−</button> <button id="mais">A+</button></div>`
+
+    const passo = (delta: number) => () => {
+      const px = Math.round(parseFloat(getComputedStyle(elAtual).fontSize) + delta)
+      const req: PatchRequest = {
+        selector: govAtual?.selector ?? seletorDe(elAtual),
+        prop: 'font-size',
+        value: `${px}px`,
+        media: mediaAtual,
+        targetSelector: govAtual?.selector ?? seletorDe(elAtual),
+      }
+      ultimoEnvio = { type: 'patch', sha, req }
+      enviar(ultimoEnvio)
+    }
+    root.getElementById?.('mais')?.addEventListener('click', passo(2))
+    root.getElementById?.('menos')?.addEventListener('click', passo(-2))
+  }
+
+  const aoMoverMouse = (e: MouseEvent): void => {
     const sob = document.elementFromPoint(e.clientX, e.clientY)
-    if (!sob || root.contains(sob)) return
+    // document.elementFromPoint faz retarget para o HOST quando o ponto cai
+    // dentro do shadow root — e o host é PAI do shadow root, não descendente,
+    // então `root.contains(host)` seria sempre falso. `host.contains(sob)`
+    // cobre os dois casos: sob === host (contains inclui o próprio nó) e
+    // qualquer elemento nosso dentro do host.
+    if (!sob || host.contains(sob)) return
     const el = escolherAlvo(sob, window.innerWidth * window.innerHeight, { x: e.clientX, y: e.clientY })
     const r = el.getBoundingClientRect()
     Object.assign(contorno.style, {
       display: 'block', top: `${r.top}px`, left: `${r.left}px`,
       width: `${r.width}px`, height: `${r.height}px`,
     })
-  })
+  }
+  document.addEventListener('mousemove', aoMoverMouse)
 
-  document.addEventListener('click', e => {
+  const aoClicar = (e: MouseEvent): void => {
     const sob = document.elementFromPoint(e.clientX, e.clientY)
-    if (!sob || root.contains(sob)) return
+    if (!sob || host.contains(sob)) return
     e.preventDefault()
     e.stopPropagation()
 
@@ -103,32 +218,85 @@ export function montarOverlay(root: ShadowRoot, enviar: (m: unknown) => void): v
     }
 
     alvo = el
-    const media = activeMedia(rules)
-    const gov = resolveGoverning(el, 'font-size', rules, media)
-    const atual = getComputedStyle(el).fontSize
+    mediaAtual = activeMedia(rules)
+    govAtual = resolveGoverning(el, 'font-size', rules, mediaAtual)
+    renderizarSelecao()
+  }
+  document.addEventListener('click', aoClicar, true)
 
-    painel.innerHTML = `
-      <div><b>${seletorDe(el)}</b></div>
-      <div>font-size: ${atual}</div>
-      <div>regra: ${gov ? gov.selector : '(nenhuma — vai criar)'}</div>
-      <div>${media ? `● ${media}` : '● desktop (regra base)'}</div>
-      <div style="margin-top:8px"><button id="menos">A−</button> <button id="mais">A+</button></div>`
+  const receberResposta = (msg: unknown): void => {
+    if (!ehRespostaServidor(msg)) return   // mensagem que não reconhecemos: ignora, não quebra a UI
 
-    const passo = (delta: number) => () => {
-      if (!alvo) return
-      const px = Math.round(parseFloat(getComputedStyle(alvo).fontSize) + delta)
-      enviar({
-        type: 'patch', sha,
-        req: {
-          selector: gov?.selector ?? seletorDe(alvo),
-          prop: 'font-size',
-          value: `${px}px`,
-          media,
-          targetSelector: gov?.selector ?? seletorDe(alvo),
-        },
-      })
+    switch (msg.type) {
+      case 'ok': {
+        sha = msg.sha   // atualiza o sha da sessão — a próxima edição usa este, não o inicial
+
+        if (ultimoEnvio) {
+          // Feedback visual imediato, só para o usuário VER a mudança: estilo
+          // inline no elemento do autor. É a ÚNICA exceção a "não sujar o DOM
+          // da página" e é removível (basta remover a propriedade inline) —
+          // não é um atributo ou classe permanente.
+          const { prop, value, targetSelector } = ultimoEnvio.req
+          for (const alvoVisivel of document.querySelectorAll(targetSelector)) {
+            // querySelectorAll devolve Element genérico; sabemos que são
+            // elementos de marcação HTML do documento servido (stamp.ts
+            // carimba `body *`), não SVG — cast seguro para acessar .style.
+            const comoHtml = alvoVisivel as HTMLElement
+            comoHtml.style.setProperty(prop, value)
+          }
+        }
+
+        const avisoGit = msg.avisoGit ? `<div class="aviso">${msg.avisoGit}</div>` : ''
+        const plural = msg.targets === 1 ? '' : 's'
+        const confirmacao = `<div>✓ salvo (${msg.targets} elemento${plural})</div>${avisoGit}`
+
+        if (alvo) {
+          // continua editável: o usuário pode clicar A+/A- de novo sem
+          // precisar reselecionar o elemento na página.
+          renderizarSelecao(confirmacao)
+        } else {
+          painel.innerHTML = confirmacao
+        }
+        break
+      }
+
+      case 'confirm': {
+        painel.innerHTML = `
+          <div>essa regra atinge ${msg.targets} elementos</div>
+          <div style="margin-top:8px">
+            <button id="mudar-todos">mudar todos</button> <button id="cancelar">cancelar</button>
+          </div>`
+
+        root.getElementById?.('mudar-todos')?.addEventListener('click', () => {
+          if (!ultimoEnvio) return
+          const reenvio: PatchEnvelope = { ...ultimoEnvio, confirmMultiple: true }
+          ultimoEnvio = reenvio
+          enviar(reenvio)
+        })
+        root.getElementById?.('cancelar')?.addEventListener('click', () => {
+          renderizarSelecao()
+        })
+        break
+      }
+
+      case 'conflict':
+        painel.innerHTML = `<span class="aviso">o arquivo mudou por fora — recarregue a página para continuar editando.</span>`
+        break
+
+      case 'error':
+        painel.innerHTML = `<span class="aviso">${msg.message}</span>`
+        break
     }
-    root.getElementById?.('mais')?.addEventListener('click', passo(2))
-    root.getElementById?.('menos')?.addEventListener('click', passo(-2))
-  }, true)
+  }
+
+  const destruir = (): void => {
+    // Remove os listeners globais em `document` — sem isso, cada montagem
+    // deixaria um listener permanente para trás (relevante sobretudo em
+    // teste, onde várias instâncias são montadas na mesma `document` ao
+    // longo da suíte).
+    document.removeEventListener('mousemove', aoMoverMouse)
+    document.removeEventListener('click', aoClicar, true)
+  }
+
+  return { receberResposta, destruir }
 }
