@@ -97,6 +97,32 @@ describe('resolveGoverning', () => {
     expect(g?.media).toBe('(max-width: 600px)')
   })
 
+  it('traz o valor CRU declarado da regra vencedora (Governing.value)', () => {
+    const el = montar()
+    const regras: StampedRule[] = [
+      { selector: '.titulo', media: null, props: ['font-size'], values: { 'font-size': 'clamp(2.6rem, 7vw, 5.4rem)' } },
+    ]
+    const g = resolveGoverning(el, 'font-size', regras, null)
+    expect(g?.value).toBe('clamp(2.6rem, 7vw, 5.4rem)')
+  })
+
+  it('regra sem `values` (literal antigo) devolve value null — não quebra', () => {
+    const el = montar()
+    const g = resolveGoverning(el, 'font-size', RULES, null)
+    expect(g?.value).toBeNull()
+  })
+
+  it('e se tiver mais de uma regra batendo, cada uma com seu próprio value? o value é da regra VENCEDORA, não de qualquer uma', () => {
+    const el = montar()
+    const regras: StampedRule[] = [
+      { selector: 'h1', media: null, props: ['font-size'], values: { 'font-size': '16px' } },
+      { selector: '.titulo', media: null, props: ['font-size'], values: { 'font-size': 'clamp(2rem, 5vw, 4rem)' } },
+    ]
+    const g = resolveGoverning(el, 'font-size', regras, null)
+    expect(g?.selector).toBe('.titulo')
+    expect(g?.value).toBe('clamp(2rem, 5vw, 4rem)')
+  })
+
   it('empate de especificidade: a última regra declarada vence', () => {
     document.body.innerHTML = `<h1 class="titulo destaque">Olá</h1>`
     const el = document.querySelector('h1')!

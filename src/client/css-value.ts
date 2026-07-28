@@ -1,0 +1,105 @@
+/**
+ * Transformação do valor DECLARADO (a notação do autor) ao aplicar um passo
+ * de ajuste (A+/A-). Decidido em .superpowers/sdd/m15-correcoes/c4-clamp-e-chrome-report.md:
+ * o passo escala a notação, nunca o computado — um `clamp(2.6rem, 7vw, 5.4rem)`
+ * vira outro clamp proporcional, não um px achatado.
+ *
+ * `clamp(a, b, c)` e um valor simples (`24px`, `2rem`) são o MESMO caso: um
+ * ou três números com unidade, cada um escalado pelo mesmo fator, preservando
+ * a própria unidade. `calc()`, `min()`, `max()` e `var(--x)` não têm forma
+ * segura de escalar nesta rodada — ficam bloqueados de propósito.
+ */
+
+/** Resultado de escalar com sucesso: o novo valor, na mesma notação do autor. */
+export interface ScaledValue {
+  ok: true
+  value: string
+}
+
+/** Notação que este passo não sabe escalar com segurança. */
+export interface UnsupportedValue {
+  ok: false
+  message: string
+}
+
+export type ScaleResult = ScaledValue | UnsupportedValue
+
+export const VALUE_NOT_ADJUSTABLE_MESSAGE =
+  'valor calculado ou dependente de variável CSS — ajuste pelo código ou peça pra IA fazer esse ajuste.'
+
+interface Dimension {
+  num: number
+  unit: string
+}
+
+// Número (com sinal e decimal opcionais) seguido de unidade opcional
+// (px, rem, vw, %, ...). A âncora ^...$ garante que é a string INTEIRA — um
+// argumento de clamp com qualquer coisa a mais (ex.: "1rem + 2px") não bate
+// e cai no bloqueio, em vez de escalar só o primeiro número e produzir CSS
+// quebrado.
+const RE_DIMENSION = /^(-?\d*\.?\d+)([a-z%]*)$/i
+
+function parseDimension(texto: string): Dimension | null {
+  const m = RE_DIMENSION.exec(texto.trim())
+  if (!m) return null
+  const [, num, unit] = m
+  if (num === undefined) return null
+  return { num: Number(num), unit: unit ?? '' }
+}
+
+/** No máximo 3 casas decimais, sem zero à direita (2.660 -> "2.66", 3.000 -> "3"). */
+function formatNumber(n: number): string {
+  return String(Math.round(n * 1000) / 1000)
+}
+
+function formatDimension(d: Dimension, fator: number): string {
+  return `${formatNumber(d.num * fator)}${d.unit}`
+}
+
+// clamp(a, b, c) — os três argumentos, sem vírgula interna (todo argumento
+// suportado é uma dimensão simples; um argumento com calc()/var() aninhado
+// não bate no formato de dimensão de cada grupo e o clamp inteiro é bloqueado).
+const RE_CLAMP = /^clamp\(\s*([^,]+?)\s*,\s*([^,]+?)\s*,\s*([^,]+?)\s*\)$/i
+
+// calc()/min()/max()/var() não têm transformação decidida nesta rodada —
+// nem soltos, nem aninhados dentro de um clamp (o RE_CLAMP já bloqueia esse
+// caso ao falhar o parse de dimensão do argumento, mas a checagem explícita
+// aqui cobre um valor que usa essas funções fora de qualquer clamp).
+const RE_UNSUPPORTED = /\b(calc|min|max)\(|var\(/i
+
+/**
+ * Escala o valor DECLARADO pelo `fator` (razão entre o computado desejado e
+ * o computado atual — ver resolveGoverning/Governing.value pra origem do
+ * texto). `clamp(...)` escala os três argumentos; um valor simples escala o
+ * único número; qualquer outra coisa (calc/min/max/var, palavra-chave, etc.)
+ * devolve bloqueado — nunca inventa uma transformação para notação
+ * desconhecida.
+ */
+export function scaleDeclaredValue(declared: string, fator: number): ScaleResult {
+  const texto = declared.trim()
+
+  const clamp = RE_CLAMP.exec(texto)
+  if (clamp) {
+    const [, a, b, c] = clamp
+    const dims = [a, b, c].map(arg => (arg === undefined ? null : parseDimension(arg)))
+    if (dims[0] && dims[1] && dims[2]) {
+      const escalados = [dims[0], dims[1], dims[2]].map(d => formatDimension(d, fator))
+      return { ok: true, value: `clamp(${escalados.join(', ')})` }
+    }
+    return { ok: false, message: VALUE_NOT_ADJUSTABLE_MESSAGE }
+  }
+
+  if (RE_UNSUPPORTED.test(texto)) {
+    return { ok: false, message: VALUE_NOT_ADJUSTABLE_MESSAGE }
+  }
+
+  const dim = parseDimension(texto)
+  if (!dim) return { ok: false, message: VALUE_NOT_ADJUSTABLE_MESSAGE }
+
+  return { ok: true, value: formatDimension(dim, fator) }
+}
+
+/** Só classifica a notação (clamp/simples vs. não suportada) — não escala nada de verdade. */
+export function isStepAdjustable(declared: string): boolean {
+  return scaleDeclaredValue(declared, 1).ok
+}

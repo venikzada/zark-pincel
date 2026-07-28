@@ -1,4 +1,5 @@
 import { activeMedia, resolveGoverning, type Governing } from './cascade.js'
+import { isStepAdjustable, scaleDeclaredValue, VALUE_NOT_ADJUSTABLE_MESSAGE } from './css-value.js'
 import type { StampedRule } from '../server/stamp.js'
 import type { PatchRequest } from '../server/policy.js'
 
@@ -215,20 +216,58 @@ export function montarOverlay(root: ShadowRoot, enviar: (m: unknown) => void): O
     const elAtual = alvo
     const atualFontSize = getComputedStyle(elAtual).fontSize
 
+    // Valor CRU declarado pelo autor pra font-size, na regra governante —
+    // null quando não há regra conhecida (vai criar do zero) ou (raro) uma
+    // regra sem `values` (literal de teste antigo). Sem uma notação
+    // conhecida pra preservar, o passo cai no comportamento de sempre: px
+    // absoluto a partir do computado (nível 2/3 da política de gravação, que
+    // nunca tem notação prévia pra respeitar).
+    const valorDeclarado = govAtual?.value ?? null
+    const bloqueado = valorDeclarado !== null && !isStepAdjustable(valorDeclarado)
+
+    const controles = bloqueado
+      ? `<div class="aviso" style="margin-top:8px">${VALUE_NOT_ADJUSTABLE_MESSAGE}</div>`
+      : `<div style="margin-top:8px"><button id="menos">A−</button> <button id="mais">A+</button></div>`
+
     painel.innerHTML = `
       ${mensagem}
       <div><b>${seletorDe(elAtual)}</b></div>
       <div>font-size: ${atualFontSize}</div>
       <div>regra: ${govAtual ? govAtual.selector : '(nenhuma — vai criar)'}</div>
       <div>${mediaAtual ? `● ${mediaAtual}` : '● desktop (regra base)'}</div>
-      <div style="margin-top:8px"><button id="menos">A−</button> <button id="mais">A+</button></div>`
+      ${controles}`
+
+    // Notação não escalável: nenhum botão foi renderizado — não há o que
+    // religar, e nenhum patch pode sair daqui (a única forma de enviar é
+    // pelo clique nesses botões).
+    if (bloqueado) return
 
     const passo = (delta: number) => () => {
-      const px = Math.round(parseFloat(getComputedStyle(elAtual).fontSize) + delta)
+      const computedAtual = parseFloat(getComputedStyle(elAtual).fontSize)
+      const desejado = computedAtual + delta
+
+      // O passo é aplicado sobre a NOTAÇÃO do autor (clamp/simples),
+      // preservando a unidade de cada número — nunca sobre o computado.
+      // O fator vem só da razão entre computado desejado e computado atual;
+      // é a mesma matemática de sempre, só que aplicada a texto declarado em
+      // vez de a um valor absoluto em px.
+      let value: string
+      if (valorDeclarado !== null) {
+        const resultado = scaleDeclaredValue(valorDeclarado, desejado / computedAtual)
+        // `bloqueado` já impediu este botão de existir quando a notação não
+        // é escalável — chegar aqui com `ok: false` seria um bug em
+        // `isStepAdjustable`/`scaleDeclaredValue` divergindo entre si, não
+        // um caso de uso real. Aborta em vez de gravar algo não decidido.
+        if (!resultado.ok) return
+        value = resultado.value
+      } else {
+        value = `${Math.round(desejado)}px`
+      }
+
       const req: PatchRequest = {
         selector: govAtual?.selector ?? seletorDe(elAtual),
         prop: 'font-size',
-        value: `${px}px`,
+        value,
         media: mediaAtual,
         targetSelector: govAtual?.selector ?? seletorDe(elAtual),
       }

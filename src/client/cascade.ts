@@ -4,6 +4,13 @@ export interface Governing {
   selector: string
   media: string | null
   specificity: number
+  /**
+   * Valor CRU declarado pelo autor na regra vencedora, para a propriedade
+   * pedida — `null` quando a regra não trouxe `values` (literal de teste
+   * antigo) ou (o que não deveria acontecer) não tem a propriedade. É o que
+   * permite escalar a NOTAÇÃO (clamp/simples) em vez do computado.
+   */
+  value: string | null
 }
 
 /** Especificidade de UM seletor simples (sem vírgula). Ver specificityOf. */
@@ -82,7 +89,7 @@ export function resolveGoverning(
     const esp = specificityOf(r.selector)
     // empate vai para a última declarada, como manda a cascata
     if (!melhor || esp >= melhor.specificity) {
-      melhor = { selector: r.selector, media: r.media, specificity: esp }
+      melhor = { selector: r.selector, media: r.media, specificity: esp, value: r.values?.[prop] ?? null }
     }
   }
 

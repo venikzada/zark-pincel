@@ -1,5 +1,6 @@
 import MagicString from 'magic-string'
 import * as CSSselect from 'css-select'
+import type { Declaration } from 'postcss'
 import type { DocContext } from './load.js'
 import { isEditableRule, mediaOf } from './convention.js'
 
@@ -7,6 +8,19 @@ export interface StampedRule {
   selector: string
   media: string | null
   props: string[]
+  /**
+   * Valor CRU declarado pelo autor, por propriedade (última declaração
+   * vence, mesma regra de `Object.fromEntries` — entradas repetidas depois
+   * sobrescrevem as de antes, espelhando `decls.at(-1)` em apply.ts).
+   * Opcional só para não quebrar literais de teste escritos antes desta
+   * extensão — stamp() sempre preenche.
+   *
+   * Existe pra o cliente poder aplicar um passo de ajuste (A+/A-) sobre a
+   * NOTAÇÃO do autor (ex.: `clamp(2.6rem, 7vw, 5.4rem)`), em vez de só sobre
+   * o valor computado — sem isto, `__ZK_RULES` só sabia QUE a propriedade
+   * existia (`props`), nunca o que estava escrito nela.
+   */
+  values?: Record<string, string>
 }
 
 export interface Stamped {
@@ -49,10 +63,12 @@ export function stamp(ctx: DocContext, overlayScript: string): Stamped {
     // da raiz — expô-la em __ZK_RULES faz o cliente achar que ela governa,
     // pedir gravação nela, e a tela não mudar (I1). Omitimos por completo.
     if (!isEditableRule(r)) return
+    const decls = r.nodes.filter((n): n is Declaration => n.type === 'decl')
     rules.push({
       selector: r.selector,
       media: mediaOf(r),
-      props: r.nodes.filter(n => n.type === 'decl').map(n => (n as { prop: string }).prop),
+      props: decls.map(d => d.prop),
+      values: Object.fromEntries(decls.map(d => [d.prop, d.value])),
     })
   })
 

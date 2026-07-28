@@ -159,6 +159,131 @@ describe('seleção e round-trip de clique', () => {
   })
 })
 
+describe('C4 — o passo escala a NOTAÇÃO do autor, não o computado (clamp deixa de ser achatado)', () => {
+  it('font-size clamp(): A+ escala os TRÊS argumentos preservando unidade, não vira px fixo', () => {
+    document.body.innerHTML = `<h1 data-zk-id="1" class="hero-title">Título</h1>`
+    const alvo = document.querySelector<HTMLElement>('.hero-title')!
+    alvo.style.fontSize = '100px'   // computado controlado: A+ (+2) dá fator (100+2)/100 = 1.02
+
+    definirGlobaisZk(
+      [{ selector: '.hero-title', media: null, props: ['font-size'], values: { 'font-size': 'clamp(2.6rem, 7vw, 5.4rem)' } }],
+      'sha-inicial',
+    )
+    const { socket } = criarSocketFalso()
+    const { host, root } = montar({ criarSocket: () => socket })
+
+    document.elementFromPoint = () => alvo
+    clicarEm(document.body)
+    document.elementFromPoint = () => host
+    clicarEm(root.getElementById('mais')!)
+
+    expect(socket.send).toHaveBeenCalledTimes(1)
+    const enviado = mensagemEnviada(socket, 0)
+    expect(enviado.req.value).toBe('clamp(2.652rem, 7.14vw, 5.508rem)')
+  })
+
+  it('A- reduz pela mesma lógica (fator < 1), continua clamp válido', () => {
+    document.body.innerHTML = `<h1 data-zk-id="1" class="hero-title">Título</h1>`
+    const alvo = document.querySelector<HTMLElement>('.hero-title')!
+    alvo.style.fontSize = '100px'
+
+    definirGlobaisZk(
+      [{ selector: '.hero-title', media: null, props: ['font-size'], values: { 'font-size': 'clamp(2.6rem, 7vw, 5.4rem)' } }],
+      'sha-inicial',
+    )
+    const { socket } = criarSocketFalso()
+    const { host, root } = montar({ criarSocket: () => socket })
+
+    document.elementFromPoint = () => alvo
+    clicarEm(document.body)
+    document.elementFromPoint = () => host
+    clicarEm(root.getElementById('menos')!)
+
+    const enviado = mensagemEnviada(socket, 0)
+    expect(enviado.req.value).toBe('clamp(2.548rem, 6.86vw, 5.292rem)')
+  })
+
+  it('valor simples em rem continua em rem (não vira px)', () => {
+    document.body.innerHTML = `<h1 data-zk-id="1" class="titulo-simples">Título</h1>`
+    const alvo = document.querySelector<HTMLElement>('.titulo-simples')!
+    alvo.style.fontSize = '100px'
+
+    definirGlobaisZk(
+      [{ selector: '.titulo-simples', media: null, props: ['font-size'], values: { 'font-size': '2rem' } }],
+      'sha-inicial',
+    )
+    const { socket } = criarSocketFalso()
+    const { host, root } = montar({ criarSocket: () => socket })
+
+    document.elementFromPoint = () => alvo
+    clicarEm(document.body)
+    document.elementFromPoint = () => host
+    clicarEm(root.getElementById('mais')!)
+
+    const enviado = mensagemEnviada(socket, 0)
+    expect(enviado.req.value).toBe('2.04rem')
+  })
+
+  it('valor simples em px continua em px (comportamento de sempre, preservado)', () => {
+    document.body.innerHTML = `<h1 data-zk-id="1" class="titulo-px">Título</h1>`
+    const alvo = document.querySelector<HTMLElement>('.titulo-px')!
+    alvo.style.fontSize = '100px'
+
+    definirGlobaisZk(
+      [{ selector: '.titulo-px', media: null, props: ['font-size'], values: { 'font-size': '24px' } }],
+      'sha-inicial',
+    )
+    const { socket } = criarSocketFalso()
+    const { host, root } = montar({ criarSocket: () => socket })
+
+    document.elementFromPoint = () => alvo
+    clicarEm(document.body)
+    document.elementFromPoint = () => host
+    clicarEm(root.getElementById('mais')!)
+
+    const enviado = mensagemEnviada(socket, 0)
+    expect(enviado.req.value).toBe('24.48px')
+  })
+
+  it('var(--x): o painel avisa que não é ajustável e NENHUM botão de passo é renderizado (nenhum patch pode sair)', () => {
+    document.body.innerHTML = `<h1 data-zk-id="1" class="titulo-var">Título</h1>`
+    const alvo = document.querySelector('.titulo-var')!
+
+    definirGlobaisZk(
+      [{ selector: '.titulo-var', media: null, props: ['font-size'], values: { 'font-size': 'var(--lava-size)' } }],
+      'sha-inicial',
+    )
+    const { socket } = criarSocketFalso()
+    const { root } = montar({ criarSocket: () => socket })
+
+    document.elementFromPoint = () => alvo
+    clicarEm(document.body)
+
+    expect(root.getElementById('mais')).toBeNull()
+    expect(root.getElementById('menos')).toBeNull()
+    expect(root.querySelector('.painel')?.textContent).toContain('ajuste pelo código ou peça pra IA')
+    expect(socket.send).not.toHaveBeenCalled()
+  })
+
+  it('calc(1rem + 2px): mesmo aviso, mesma ausência de botões', () => {
+    document.body.innerHTML = `<h1 data-zk-id="1" class="titulo-calc">Título</h1>`
+    const alvo = document.querySelector('.titulo-calc')!
+
+    definirGlobaisZk(
+      [{ selector: '.titulo-calc', media: null, props: ['font-size'], values: { 'font-size': 'calc(1rem + 2px)' } }],
+      'sha-inicial',
+    )
+    const { socket } = criarSocketFalso()
+    const { root } = montar({ criarSocket: () => socket })
+
+    document.elementFromPoint = () => alvo
+    clicarEm(document.body)
+
+    expect(root.getElementById('mais')).toBeNull()
+    expect(socket.send).not.toHaveBeenCalled()
+  })
+})
+
 describe('defeito (a) — clique no painel não é tratado como clique na página', () => {
   // Esta é a prova isolada do defeito: se a guarda voltar a ser
   // `root.contains(sob)`, o clique no botão nunca chega ao próprio listener

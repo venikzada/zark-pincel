@@ -29,6 +29,34 @@ describe('stamp', () => {
     expect(noMedia?.props).toContain('letter-spacing')
   })
 
+  it('exporta o valor CRU declarado por propriedade — não só o nome (base pro passo de ajuste escalar a notação)', () => {
+    const ctx = load(path('minimo.html'))
+    const s = stamp(ctx, '/* overlay */')
+
+    const titulo = s.rules.find(r => r.selector === '.titulo' && r.media === null)
+    // minimo.html: `.titulo { font-size: clamp(2rem, 5vw, 4rem); color: var(--lava); }`
+    expect(titulo?.values?.['font-size']).toBe('clamp(2rem, 5vw, 4rem)')
+    expect(titulo?.values?.['color']).toBe('var(--lava)')
+  })
+
+  it('e se a mesma propriedade for declarada mais de uma vez na regra? o valor exportado é o da ÚLTIMA (quem vence a cascata)', () => {
+    const html = `<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <style>
+    .titulo { font-size: 2rem; font-size: clamp(2rem, 5vw, 4rem); }
+  </style>
+</head>
+<body>
+  <div class="titulo">a</div>
+</body>
+</html>`
+    const ctx = index(html)
+    const s = stamp(ctx, '/* overlay */')
+    const titulo = s.rules.find(r => r.selector === '.titulo')
+    expect(titulo?.values?.['font-size']).toBe('clamp(2rem, 5vw, 4rem)')
+  })
+
   it('injeta __ZK_RULES e o script do overlay', () => {
     const ctx = load(path('minimo.html'))
     const s = stamp(ctx, 'console.log("overlay aqui")')
