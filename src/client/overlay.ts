@@ -96,10 +96,19 @@ function ehRespostaServidor(v: unknown): v is ServerMsg {
 }
 
 /** Alça devolvida por montarOverlay — bootstrap.ts usa para repassar cada mensagem que chega do WebSocket. */
-export interface AlcaOverlay {
-  receberResposta(msg: unknown): void
-  /** Remove os listeners globais montados em `document`. Usado em teste para isolar cada montagem. */
-  destruir(): void
+export interface OverlayHandle {
+  handleResponse(msg: unknown): void
+  /**
+   * Remove os listeners montados em `document`. Não existe caminho de
+   * produção que chame isto — bootstrap() roda uma vez por carregamento de
+   * página, não há remontagem real. Existe só para isolar testes: cada
+   * chamada de teste a `bootstrap()`/`montarOverlay()` registra seus próprios
+   * listeners de 'click'/'mousemove' em `document`; sem removê-los entre
+   * testes, um listener de uma montagem anterior pode classificar um clique
+   * do teste seguinte como "clique na página" e chamar stopPropagation(),
+   * abortando a propagação antes do teste atual alcançar seu próprio botão.
+   */
+  destroy(): void
 }
 
 /**
@@ -112,7 +121,7 @@ export interface AlcaOverlay {
  * isso como segundo parâmetro só criaria uma segunda fonte de verdade que
  * poderia divergir da primeira.
  */
-export function montarOverlay(root: ShadowRoot, enviar: (m: unknown) => void): AlcaOverlay {
+export function montarOverlay(root: ShadowRoot, enviar: (m: unknown) => void): OverlayHandle {
   const host = root.host
 
   const rules = (window as unknown as { __ZK_RULES: StampedRule[] }).__ZK_RULES
@@ -224,7 +233,7 @@ export function montarOverlay(root: ShadowRoot, enviar: (m: unknown) => void): A
   }
   document.addEventListener('click', aoClicar, true)
 
-  const receberResposta = (msg: unknown): void => {
+  const handleResponse = (msg: unknown): void => {
     if (!ehRespostaServidor(msg)) return   // mensagem que não reconhecemos: ignora, não quebra a UI
 
     switch (msg.type) {
@@ -289,14 +298,12 @@ export function montarOverlay(root: ShadowRoot, enviar: (m: unknown) => void): A
     }
   }
 
-  const destruir = (): void => {
-    // Remove os listeners globais em `document` — sem isso, cada montagem
-    // deixaria um listener permanente para trás (relevante sobretudo em
-    // teste, onde várias instâncias são montadas na mesma `document` ao
-    // longo da suíte).
+  const destroy = (): void => {
+    // Ver comentário de OverlayHandle.destroy: existe para isolamento de
+    // teste, não por um caminho de produção real.
     document.removeEventListener('mousemove', aoMoverMouse)
     document.removeEventListener('click', aoClicar, true)
   }
 
-  return { receberResposta, destruir }
+  return { handleResponse, destroy }
 }

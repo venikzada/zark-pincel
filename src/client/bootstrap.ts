@@ -1,4 +1,4 @@
-import { montarOverlay, type AlcaOverlay } from './overlay.js'
+import { montarOverlay, type OverlayHandle } from './overlay.js'
 
 /**
  * Vista mínima do WebSocket que o bootstrap precisa. Existe para permitir
@@ -10,6 +10,8 @@ import { montarOverlay, type AlcaOverlay } from './overlay.js'
 export interface WebSocketLike {
   send(dado: string): void
   onMessage(ouvinte: (dado: string) => void): void
+  /** Chamado quando a conexão cai ou nunca chega a abrir (erro ou close). */
+  onClose(ouvinte: () => void): void
 }
 
 function criarSocketPadrao(): WebSocketLike {
@@ -17,6 +19,13 @@ function criarSocketPadrao(): WebSocketLike {
   return {
     send: dado => ws.send(dado),
     onMessage: ouvinte => ws.addEventListener('message', ev => ouvinte(String(ev.data))),
+    onClose: ouvinte => {
+      // Os dois: `close` é o caso normal (conexão caiu depois de aberta);
+      // `error` cobre a conexão que nunca chega a abrir — sem os dois, um
+      // dos dois cenários fica silencioso.
+      ws.addEventListener('close', ouvinte)
+      ws.addEventListener('error', ouvinte)
+    },
   }
 }
 
@@ -27,8 +36,10 @@ export interface BootstrapDeps {
 export interface Bootstrap {
   host: HTMLElement
   root: ShadowRoot
-  overlay: AlcaOverlay
+  overlay: OverlayHandle
 }
+
+const MENSAGEM_CONEXAO_PERDIDA = 'conexão perdida com o servidor — recarregue a página para continuar editando.'
 
 /**
  * Ponto real de entrada do overlay no navegador: cria o host + shadow DOM,
@@ -42,7 +53,24 @@ export function bootstrap(deps: BootstrapDeps = {}): Bootstrap {
   const root = host.attachShadow({ mode: 'open' })
 
   const socket = deps.criarSocket ? deps.criarSocket() : criarSocketPadrao()
-  const enviar = (m: unknown): void => socket.send(JSON.stringify(m))
+
+  // Sem isto, uma conexão caída é o pior cenário possível: o overlay parece
+  // vivo, o usuário clica A+/A- ajustando o site, e nada é gravado — ele só
+  // descobre abrindo o arquivo depois. `avisarConexaoPerdida` sintetiza uma
+  // mensagem no formato que `handleResponse` já entende (mesmo tratamento
+  // visual de `error`), então tanto o `send` que estoura quanto o socket que
+  // fecha no meio da sessão acabam no mesmo aviso na tela.
+  const avisarConexaoPerdida = (): void => {
+    overlay.handleResponse({ type: 'error', message: MENSAGEM_CONEXAO_PERDIDA })
+  }
+
+  const enviar = (m: unknown): void => {
+    try {
+      socket.send(JSON.stringify(m))
+    } catch {
+      avisarConexaoPerdida()
+    }
+  }
 
   const overlay = montarOverlay(root, enviar)
 
@@ -53,8 +81,9 @@ export function bootstrap(deps: BootstrapDeps = {}): Bootstrap {
     } catch {
       return   // mensagem que não é JSON válido: ignora, não derruba o overlay
     }
-    overlay.receberResposta(parsed)
+    overlay.handleResponse(parsed)
   })
+  socket.onClose(avisarConexaoPerdida)
 
   return { host, root, overlay }
 }

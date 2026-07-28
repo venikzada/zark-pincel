@@ -7,16 +7,25 @@ import type { StampedRule } from '../../src/server/stamp.js'
  * Socket falso: objeto real com `send` espionado, NÃO um mock da classe
  * global WebSocket. `receberDoServidor` simula uma mensagem chegando pela
  * rede, entregando ao callback que bootstrap.ts registrou via onMessage.
+ * `fecharConexao` simula o socket caindo (close ou error) sem precisar de um
+ * WebSocket real.
  */
-function criarSocketFalso(): { socket: WebSocketLike; receberDoServidor: (msg: unknown) => void } {
+function criarSocketFalso(): {
+  socket: WebSocketLike
+  receberDoServidor: (msg: unknown) => void
+  fecharConexao: () => void
+} {
   let ouvinte: ((dado: string) => void) | null = null
+  let ouvinteDeClose: (() => void) | null = null
   const socket: WebSocketLike = {
     send: vi.fn(),
     onMessage: cb => { ouvinte = cb },
+    onClose: cb => { ouvinteDeClose = cb },
   }
   return {
     socket,
     receberDoServidor: msg => ouvinte?.(JSON.stringify(msg)),
+    fecharConexao: () => ouvinteDeClose?.(),
   }
 }
 
@@ -76,7 +85,7 @@ beforeEach(() => {
 
 afterEach(() => {
   for (const b of montadas.splice(0)) {
-    b.overlay.destruir()
+    b.overlay.destroy()
     b.host.remove()
   }
 })
@@ -310,5 +319,38 @@ describe('defeito (d) — feedback visual, erro e avisoGit aparecem na tela', ()
 
     const texto = root.querySelector('.painel')?.textContent ?? ''
     expect(texto.toLowerCase()).toContain('recarregue')
+  })
+})
+
+describe('achado 1 — conexão perdida não fica silenciosa', () => {
+  it('quando o socket fecha (ou nunca abre), o painel mostra o aviso de conexão perdida', () => {
+    const { socket, fecharConexao } = criarSocketFalso()
+    const { root } = montar({ criarSocket: () => socket })
+
+    fecharConexao()
+
+    const texto = root.querySelector('.painel')?.textContent ?? ''
+    expect(texto.toLowerCase()).toContain('conexão perdida')
+  })
+
+  it('tentar enviar com o socket fechado não estoura pra fora, e mostra o mesmo aviso', () => {
+    document.body.innerHTML = `<h1 data-zk-id="1" id="t">Título</h1>`
+    const alvo = document.getElementById('t')!
+    const { socket } = criarSocketFalso()
+    // socket "fechado": send lança, como um WebSocket real lançaria ao
+    // tentar mandar depois do readyState virar CLOSED.
+    ;(socket.send as ReturnType<typeof vi.fn>).mockImplementation(() => {
+      throw new Error('WebSocket is already in CLOSING or CLOSED state')
+    })
+    const { host, root } = montar({ criarSocket: () => socket })
+
+    document.elementFromPoint = () => alvo
+    clicarEm(document.body)
+    document.elementFromPoint = () => host
+
+    expect(() => clicarEm(root.getElementById('mais')!)).not.toThrow()
+
+    const texto = root.querySelector('.painel')?.textContent ?? ''
+    expect(texto.toLowerCase()).toContain('conexão perdida')
   })
 })
