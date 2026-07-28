@@ -1,0 +1,100 @@
+/**
+ * Cliente mínimo do Chrome DevTools Protocol sobre `ws` — só o suficiente
+ * pro teste de aceitação: `Runtime.evaluate` (inspecionar a página) e
+ * `Input.dispatchMouseEvent` (clique de verdade, com coordenadas, não
+ * `.click()` sintético). Nada disto é reusado pelo produto.
+ */
+import WebSocket from 'ws'
+import { waitFor } from './wait-for.js'
+
+interface MensagemCdp {
+  id?: number
+  result?: unknown
+  error?: { message: string }
+  method?: string
+  params?: unknown
+}
+
+/** Guarda de tipo real na fronteira: dado cru chegando do socket do Chrome. */
+function ehMensagemCdp(v: unknown): v is MensagemCdp {
+  return typeof v === 'object' && v !== null
+}
+
+export interface CdpConnection {
+  send(method: string, params?: Record<string, unknown>): Promise<unknown>
+  close(): void
+}
+
+/** Conecta a um `webSocketDebuggerUrl` de uma aba específica (não o browser inteiro). */
+export async function connectCdp(webSocketDebuggerUrl: string): Promise<CdpConnection> {
+  const ws = new WebSocket(webSocketDebuggerUrl)
+  await new Promise<void>((resolve, reject) => {
+    ws.once('open', () => resolve())
+    ws.once('error', reject)
+  })
+
+  let proximoId = 1
+  const pendentes = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>()
+
+  ws.on('message', dado => {
+    const parsed: unknown = JSON.parse(String(dado))
+    if (!ehMensagemCdp(parsed) || typeof parsed.id !== 'number') return   // evento, não resposta — ignora aqui
+
+    const pendente = pendentes.get(parsed.id)
+    if (!pendente) return
+    pendentes.delete(parsed.id)
+
+    if (parsed.error) pendente.reject(new Error(parsed.error.message))
+    else pendente.resolve(parsed.result)
+  })
+
+  return {
+    send: (method, params = {}) =>
+      new Promise((resolve, reject) => {
+        const id = proximoId++
+        pendentes.set(id, { resolve, reject })
+        ws.send(JSON.stringify({ id, method, params }))
+      }),
+    close: () => ws.close(),
+  }
+}
+
+/** Lista os alvos (abas) do Chrome via HTTP — `/json` é o endpoint clássico, sem restrição de método. */
+async function listarAlvos(portaChrome: number): Promise<Array<{ url: string; webSocketDebuggerUrl: string }>> {
+  const resp = await fetch(`http://127.0.0.1:${portaChrome}/json`)
+  return (await resp.json()) as Array<{ url: string; webSocketDebuggerUrl: string }>
+}
+
+/**
+ * Espera a aba que navega pra `urlEsperada` aparecer na lista de alvos do
+ * Chrome (ela pode não existir ainda no instante em que o processo acabou de
+ * subir) e devolve sua conexão CDP já aberta.
+ */
+export async function connectToTab(portaChrome: number, urlEsperada: string): Promise<CdpConnection> {
+  const alvo = await waitFor(
+    async () => (await listarAlvos(portaChrome)).find(a => a.url.startsWith(urlEsperada)) ?? null,
+    { message: `nenhuma aba do Chrome navegou para ${urlEsperada} a tempo` },
+  )
+  return connectCdp(alvo.webSocketDebuggerUrl)
+}
+
+/** `Runtime.evaluate` com `returnByValue` — devolve o valor já como JSON, não uma referência remota. */
+export async function evaluate<T>(cdp: CdpConnection, expression: string): Promise<T> {
+  const resultado = (await cdp.send('Runtime.evaluate', {
+    expression,
+    returnByValue: true,
+    awaitPromise: true,
+  })) as { result?: { value?: T; type?: string }; exceptionDetails?: { text: string } }
+
+  if (resultado.exceptionDetails) {
+    throw new Error(`Runtime.evaluate lançou: ${resultado.exceptionDetails.text}\nexpressão: ${expression}`)
+  }
+  return resultado.result?.value as T
+}
+
+/** Clique de verdade nas coordenadas dadas: mouseMoved -> mousePressed -> mouseReleased, via CDP Input. */
+export async function clickAt(cdp: CdpConnection, x: number, y: number): Promise<void> {
+  await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, button: 'none' })
+  await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 })
+  await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1 })
+}
