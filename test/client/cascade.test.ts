@@ -25,6 +25,16 @@ describe('specificityOf', () => {
   it('seletor composto soma', () => {
     expect(specificityOf('.a .b')).toBeGreaterThan(specificityOf('.a'))
   })
+
+  it('lista com vírgula usa a MAIOR especificidade das partes, não a soma (promovido)', () => {
+    // `.a, .b` é uma lista de dois seletores simples — não vira "mais
+    // específico" que `.card` só por listar dois. A especificidade da lista
+    // é a de uma única parte (100), nunca a soma delas (200, que faria a
+    // lista vencer .card por acidente de como o CSS foi escrito).
+    expect(specificityOf('.a, .b')).toBe(100)
+    expect(specificityOf('.a, .b')).toBe(specificityOf('.a'))
+    expect(specificityOf('.a, .b')).toBe(specificityOf('.card'))
+  })
 })
 
 describe('resolveGoverning', () => {

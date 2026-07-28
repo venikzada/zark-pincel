@@ -6,11 +6,8 @@ export interface Governing {
   specificity: number
 }
 
-/**
- * Especificidade como número único comparável: a*10000 + b*100 + c.
- * Suficiente para desempate — não precisamos do vetor completo.
- */
-export function specificityOf(selector: string): number {
+/** Especificidade de UM seletor simples (sem vírgula). Ver specificityOf. */
+function especificidadeDeUmSeletor(selector: string): number {
   const limpo = selector
     .replace(/::[\w-]+(\([^)]*\))?/g, '')      // pseudo-elementos não contam como classe
     .replace(/\s*[>+~]\s*/g, ' ')
@@ -20,6 +17,20 @@ export function specificityOf(selector: string): number {
   const tipos = (limpo.match(/(^|\s)[a-zA-Z][\w-]*/g) ?? []).length
 
   return ids * 10000 + classes * 100 + tipos
+}
+
+/**
+ * Especificidade como número único comparável: a*10000 + b*100 + c.
+ * Suficiente para desempate — não precisamos do vetor completo.
+ *
+ * Seletor com vírgula é uma LISTA de seletores simples, cada um avaliado
+ * separadamente pela cascata — não é "mais específico" por listar mais
+ * seletores. Somar as partes fazia `.a, .b` (200) vencer `.card` (100) por
+ * puro acidente de como o autor escreveu o CSS; a especificidade real da
+ * lista é a do seletor mais específico dentro dela.
+ */
+export function specificityOf(selector: string): number {
+  return Math.max(...selector.split(',').map(especificidadeDeUmSeletor))
 }
 
 /** Descobre qual @media dimensional está ativo agora. O mais estreito vence. */

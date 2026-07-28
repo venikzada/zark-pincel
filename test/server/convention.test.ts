@@ -36,6 +36,13 @@ describe('convenção de breakpoint', () => {
     expect(parseMediaQuery('(min-width: 48rem)')).toBeNull()   // só px por enquanto
     expect(parseMediaQuery('(prefers-reduced-motion: reduce)')).toBeNull()
   })
+
+  it('parseMediaQuery exige fronteira depois do número — "900pxzzz" não é 900px válido (promovido)', () => {
+    expect(parseMediaQuery('(max-width: 900pxzzz)')).toBeNull()
+    expect(parseMediaQuery('(min-width: 600pxzzz)')).toBeNull()
+    // com espaço antes do fechamento continua válido
+    expect(parseMediaQuery('(max-width: 900px )')).toEqual({ kind: 'max', px: 900 })
+  })
 })
 
 describe('localização de regras', () => {

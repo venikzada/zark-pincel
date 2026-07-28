@@ -16,11 +16,17 @@ export interface ConventionInfo {
   bps: Breakpoint[]
 }
 
-/** Lê uma media query dimensional em px. Devolve null para tudo que não for isso. */
+/**
+ * Lê uma media query dimensional em px. Devolve null para tudo que não for isso.
+ * A regex exige `\)` logo depois do número (+ espaço opcional): sem essa
+ * fronteira, `900pxzzz` casava "900" e aceitava a query como se fosse
+ * `(max-width: 900px)` válida — silenciosamente, numa função que decide
+ * onde o CSS cai.
+ */
 export function parseMediaQuery(params: string): { kind: 'min' | 'max'; px: number } | null {
-  const min = /min-width:\s*(\d+)px/.exec(params)
+  const min = /min-width:\s*(\d+)px\s*\)/i.exec(params)
   if (min) return { kind: 'min', px: Number(min[1]) }
-  const max = /max-width:\s*(\d+)px/.exec(params)
+  const max = /max-width:\s*(\d+)px\s*\)/i.exec(params)
   if (max) return { kind: 'max', px: Number(max[1]) }
   return null
 }
