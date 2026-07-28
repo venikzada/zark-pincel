@@ -1,12 +1,33 @@
 import { execFileSync } from 'node:child_process'
-import { existsSync } from 'node:fs'
-import { join } from 'node:path'
+import { realpathSync } from 'node:fs'
+import { relative, resolve } from 'node:path'
 
 const git = (dir: string, args: string[]): string =>
   execFileSync('git', args, { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
 
+/**
+ * true quando `dir` está DENTRO de uma árvore de trabalho git — não
+ * confunde com "existe uma pasta .git ALI DENTRO". Layout comuníssimo: repo
+ * em `~/projeto/.git`, arquivo em `~/projeto/site/index.html`. A checagem
+ * antiga (`existsSync(dir + '/.git')`) não via o repo dali, oferecia
+ * `git init` DENTRO da subpasta e criava um repositório aninhado — a rede
+ * de segurança no lugar errado (I5).
+ */
 export function isRepo(dir: string): boolean {
-  return existsSync(join(dir, '.git'))
+  try {
+    return git(dir, ['rev-parse', '--is-inside-work-tree']).trim() === 'true'
+  } catch {
+    return false
+  }
+}
+
+/** Raiz da árvore de trabalho (topo do repo) que contém `dir`, ou null se não houver. */
+function repoRoot(dir: string): string | null {
+  try {
+    return git(dir, ['rev-parse', '--show-toplevel']).trim()
+  } catch {
+    return null
+  }
 }
 
 /** Só deve ser chamado depois de o usuário confirmar. Ver Task 11. */
@@ -20,15 +41,28 @@ export function initRepo(dir: string): void {
 /**
  * Faz um commit da edição. Devolve null se não havia nada para commitar.
  * Usa identidade própria via -c para não depender da config global do usuário.
+ *
+ * `dir` pode ser uma SUBPASTA do repo (arquivo em `~/projeto/site/index.html`,
+ * repo em `~/projeto/.git`) — os comandos git rodam na RAIZ da árvore de
+ * trabalho (--show-toplevel), com o caminho do arquivo recalculado relativo
+ * a ela, em vez de assumir que `dir` é a raiz (I5).
  */
 export function commitEdit(dir: string, file: string, message: string): { sha: string } | null {
-  git(dir, ['add', '--', file])
+  // `git rev-parse --show-toplevel` resolve links simbólicos (ex.: /tmp no
+  // macOS aponta para /private/tmp); sem canonicalizar `dir` do mesmo jeito,
+  // `relative(raiz, ...)` compara uma raiz resolvida com um caminho que não
+  // é, e produz um relativo cheio de "../" que sai da árvore de trabalho.
+  const dirReal = realpathSync(dir)
+  const raiz = repoRoot(dirReal) ?? dirReal
+  const arquivoRelativoARaiz = relative(raiz, resolve(dirReal, file))
 
-  const pendente = git(dir, ['status', '--porcelain', '--', file]).trim()
+  git(raiz, ['add', '--', arquivoRelativoARaiz])
+
+  const pendente = git(raiz, ['status', '--porcelain', '--', arquivoRelativoARaiz]).trim()
   if (!pendente) return null
 
-  git(dir, ['-c', 'user.name=ZARK Pincel', '-c', 'user.email=pincel@zark.local',
-            'commit', '-m', message, '--', file])
+  git(raiz, ['-c', 'user.name=ZARK Pincel', '-c', 'user.email=pincel@zark.local',
+             'commit', '-m', message, '--', arquivoRelativoARaiz])
 
-  return { sha: git(dir, ['rev-parse', 'HEAD']).trim() }
+  return { sha: git(raiz, ['rev-parse', 'HEAD']).trim() }
 }

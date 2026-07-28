@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
-import { mkdtempSync, writeFileSync, rmSync, appendFileSync } from 'node:fs'
+import { mkdtempSync, writeFileSync, mkdirSync, rmSync, appendFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
@@ -46,6 +46,33 @@ describe('git', () => {
     const log = execFileSync('git', ['log', '--oneline'], { cwd: dir, encoding: 'utf8' })
     expect(log).toContain('pincel: edição 1')
     expect(log).toContain('pincel: edição 2')
+  })
+
+  it('pasta FILHA de um repo é reconhecida como repo — layout comuníssimo (repo em cima, arquivo numa subpasta) (I5)', () => {
+    initRepo(dir)
+    const subpasta = join(dir, 'site')
+    mkdirSync(subpasta)
+    writeFileSync(join(subpasta, 'index.html'), '<html></html>')
+
+    // a subpasta NÃO tem .git dentro dela — mas está dentro da árvore de
+    // trabalho do repo em `dir`, e isRepo precisa reconhecer isso
+    expect(isRepo(subpasta)).toBe(true)
+  })
+
+  it('commitEdit funciona quando dir é uma subpasta do repo — commita relativo à RAIZ, não à subpasta (I5)', () => {
+    initRepo(dir)
+    const subpasta = join(dir, 'site')
+    mkdirSync(subpasta)
+    writeFileSync(join(subpasta, 'index.html'), '<html>a</html>')
+
+    const r = commitEdit(subpasta, 'index.html', 'pincel: edição na subpasta')
+    expect(r).not.toBeNull()
+
+    const arquivosDoCommit = execFileSync(
+      'git', ['show', '--name-only', '--format=', 'HEAD'], { cwd: dir, encoding: 'utf8' },
+    )
+    // o caminho no commit é relativo à RAIZ do repo, não ao "dir" passado
+    expect(arquivosDoCommit).toContain('site/index.html')
   })
 
   it('commita apenas o arquivo editado, não outros modificados na pasta', () => {

@@ -1,8 +1,9 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
-import { mkdtempSync, copyFileSync, readFileSync, rmSync, mkdirSync } from 'node:fs'
+import { mkdtempSync, copyFileSync, readFileSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { execFileSync } from 'node:child_process'
 import WebSocket from 'ws'
 import { serve, type PincelServer } from '../../src/server/serve.js'
 
@@ -115,12 +116,16 @@ describe('serve', () => {
   })
 
   it('salva a edição mesmo quando o commit do git falha, e avisa em vez de reportar erro', async () => {
-    // isRepo(dir) só confere se existe uma pasta ".git" — cria uma FALSA
-    // (vazia, sem HEAD/refs) pra passar nesse teste e ainda assim fazer o
-    // primeiro "git add" real do commitEdit falhar com "not a git
-    // repository". writeAtomic já rodou antes disso, então a edição
+    // isRepo(dir) agora usa `git rev-parse --is-inside-work-tree` (I5), não
+    // mais só existsSync('.git') — uma pasta ".git" falsa não passa mais na
+    // checagem. Precisamos de um repo REAL pra passar isRepo, e então travar
+    // o índice (.git/index.lock) pra fazer o "git add" do commitEdit falhar
+    // de verdade DEPOIS. writeAtomic já rodou antes disso, então a edição
     // precisa estar no disco mesmo com o commit falhando.
-    mkdirSync(join(dir, '.git'))
+    execFileSync('git', ['init'], { cwd: dir })
+    execFileSync('git', ['-c', 'user.name=x', '-c', 'user.email=x@x.com', 'add', '-A'], { cwd: dir })
+    execFileSync('git', ['-c', 'user.name=x', '-c', 'user.email=x@x.com', 'commit', '-m', 'init'], { cwd: dir })
+    writeFileSync(join(dir, '.git', 'index.lock'), '')
     await server.close()
     server = await serve({ file, overlayScript: '/* noop */', useGit: true })
 
