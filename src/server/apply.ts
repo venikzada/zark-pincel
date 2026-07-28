@@ -79,9 +79,25 @@ export class Editor {
     // primeiro @media, ou seja, depois do último filho top-level que NÃO é
     // at-rule. Dentro de um @media (container !== ctx.root) o comportamento
     // de sempre — ancorar no último filho — continua correto.
-    const last = container === this.ctx.root
-      ? [...nodes].reverse().find(n => n.type !== 'atrule') ?? nodes.at(-1)!
-      : nodes.at(-1)!
+    let last: (typeof nodes)[number]
+    if (container === this.ctx.root) {
+      const base = [...nodes].reverse().find(n => n.type !== 'atrule')
+      if (!base) {
+        // Nenhuma regra base no arquivo pra servir de âncora: TODO filho
+        // top-level é at-rule (ex.: arquivo 100% dentro de @media). Herdar o
+        // fallback de "último nó" recriaria o C2 geometricamente — ancorar
+        // no último @media faz a regra base nova nascer DEPOIS dele, e
+        // vencer o responsivo por ordem de origem. Recusar com uma mensagem
+        // clara é a mesma disciplina do container vazio, alguns nós acima.
+        throw new Error(
+          'não há regra base no arquivo para ancorar a regra nova; ' +
+          'gravar depois dos blocos @media faria a regra vencer o responsivo',
+        )
+      }
+      last = base
+    } else {
+      last = nodes.at(-1)!
+    }
 
     const ind = indentOf(last)
     const body = Object.entries(decls).map(([p, v]) => `${p}: ${v};`).join(' ')

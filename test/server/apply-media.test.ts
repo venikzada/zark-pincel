@@ -98,6 +98,31 @@ describe('addRuleTo — regra na raiz nunca pode cair depois do @media (C2)', ()
     expect(out.indexOf('.nova {')).toBeGreaterThan(out.indexOf('.b {'))
     reparse(out)
   })
+
+  it('SEM NENHUMA regra base no arquivo (só @media): lança em vez de herdar a forma geométrica do C2 (achado 1)', () => {
+    // Se todo filho top-level da raiz é at-rule, herdar o fallback de
+    // "último nó" ancoraria a regra base nova no último @media — a mesma
+    // forma do defeito original: a regra nasce depois do responsivo e vence
+    // por ordem de origem. Sem âncora legítima, o correto é recusar, não
+    // gravar em silêncio no lugar errado.
+    const html = `<!DOCTYPE html>
+<html>
+<head>
+<style>
+@media (max-width: 900px) {
+  .titulo { font-size: 24px; }
+}
+@media (max-width: 600px) {
+  .titulo { font-size: 18px; }
+}
+</style>
+</head>
+<body><h1 class="titulo">a</h1></body>
+</html>`
+    const ctx = index(html)
+    const ed = new Editor(ctx)
+    expect(() => ed.addRuleTo(ctx.root, '.nova', { color: 'red' })).toThrow(/não há regra base/)
+  })
 })
 
 describe('ensureMedia', () => {
