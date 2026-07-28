@@ -26,9 +26,13 @@ export class Editor {
 
   /** Nível 1 da política: a declaração existe, troca só o valor. */
   setDeclValue(rule: Rule, prop: string, value: string): void {
-    const decl = rule.nodes.find(
+    const decls = rule.nodes.filter(
       (n): n is Declaration => n.type === 'decl' && n.prop === prop,
     )
+    // A ÚLTIMA declaração da propriedade é quem vence a cascata em fallback
+    // progressivo (`font-size: 2rem; font-size: clamp(...)`) — pegar a
+    // primeira edita o valor que já perde, e a tela não muda.
+    const decl = decls.at(-1)
     if (!decl) throw new Error(`declaração ${prop} não existe em ${rule.selector}`)
     const [start, end] = declValueRange(this.ctx, decl)
     this.ms.overwrite(start, end, value)
@@ -63,8 +67,21 @@ export class Editor {
 
   /** Nível 3 da política: cria uma regra dentro de um container existente. */
   addRuleTo(container: Container, selector: string, decls: Record<string, string>): void {
-    const last = container.nodes?.at(-1)
-    if (!last) throw new Error('container vazio não é suportado no M1')
+    const nodes = container.nodes
+    if (!nodes || nodes.length === 0) throw new Error('container vazio não é suportado no M1')
+
+    // Quando o container é a RAIZ do documento, a regra nova não pode ser
+    // ancorada no último filho às cegas: num arquivo desktop-first o último
+    // filho da raiz costuma ser o @media mais estreito, e ancorar ali faz a
+    // regra nova nascer DEPOIS de todo @media — vencendo o responsivo por
+    // ordem de origem (mesma especificidade, quem vem depois ganha). A regra
+    // de nível 3 sem @media é uma regra BASE; ela precisa entrar antes do
+    // primeiro @media, ou seja, depois do último filho top-level que NÃO é
+    // at-rule. Dentro de um @media (container !== ctx.root) o comportamento
+    // de sempre — ancorar no último filho — continua correto.
+    const last = container === this.ctx.root
+      ? [...nodes].reverse().find(n => n.type !== 'atrule') ?? nodes.at(-1)!
+      : nodes.at(-1)!
 
     const ind = indentOf(last)
     const body = Object.entries(decls).map(([p, v]) => `${p}: ${v};`).join(' ')

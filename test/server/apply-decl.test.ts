@@ -36,6 +36,29 @@ describe('setDeclValue', () => {
     expect(ed.toString()).toContain('color: var(--lava);')
     reparse(ed.toString())
   })
+
+  it('propriedade declarada DUAS VEZES (fallback progressivo): edita a ÚLTIMA, que é quem vence a cascata (I2)', () => {
+    const html = `<!DOCTYPE html>
+<html>
+<head>
+<style>
+.titulo { font-size: 2rem; font-size: clamp(2rem, 5vw, 4rem); }
+</style>
+</head>
+<body><h1 class="titulo">a</h1></body>
+</html>`
+    const ctx = index(html)
+    const ed = new Editor(ctx)
+    ed.setDeclValue(findRule(ctx, '.titulo')!, 'font-size', '34px')
+    const out = ed.toString()
+
+    // a primeira (perdedora na cascata) fica intacta
+    expect(out).toContain('font-size: 2rem;')
+    // a segunda (vencedora — a última declarada) é a que precisa mudar
+    expect(out).toContain('font-size: 34px;')
+    expect(out).not.toContain('clamp(2rem, 5vw, 4rem)')
+    reparse(out)
+  })
 })
 
 describe('addDecl', () => {

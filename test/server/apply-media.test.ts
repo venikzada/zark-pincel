@@ -43,6 +43,63 @@ describe('addRuleTo', () => {
   })
 })
 
+describe('addRuleTo — regra na raiz nunca pode cair depois do @media (C2)', () => {
+  it('regra nova ancorada em ctx.root entra ANTES do primeiro @media, não depois', () => {
+    const ctx = load(fixture('minimo.html'))
+    const ed = new Editor(ctx)
+    // reproduz o cenário do defeito: elemento com propriedade herdada
+    // (sem regra dona), largura desktop, media: null — nível 3 na raiz.
+    ed.addRuleTo(ctx.root, 'body > div.card:nth-child(4)', { 'font-size': '18px' })
+    const out = ed.toString()
+
+    const iNova = out.indexOf('body > div.card:nth-child(4)')
+    const iMedia900 = out.indexOf('@media (max-width: 900px)')
+    expect(iNova).toBeGreaterThanOrEqual(0)
+    expect(iMedia900).toBeGreaterThanOrEqual(0)
+    // a garantia central de C2: a regra base nova nasce ANTES de qualquer @media,
+    // senão ela vence o responsivo por ordem de origem em largura mobile.
+    expect(iNova).toBeLessThan(iMedia900)
+    reparse(out)
+  })
+
+  it('regra criada DENTRO de um @media (container != ctx.root) continua indo para o fim daquele bloco', () => {
+    const ctx = load(fixture('minimo.html'))
+    const ed = new Editor(ctx)
+    ed.addRuleTo(findMedia(ctx, '(max-width: 600px)')!, '.nova-no-media', { 'font-size': '12px' })
+    const out = ed.toString()
+
+    const i600 = out.indexOf('@media (max-width: 600px)')
+    const i900 = out.indexOf('@media (max-width: 900px)')
+    const fimDoBloco600 = out.indexOf('\n    }', i600)
+    const bloco600 = out.slice(i600, fimDoBloco600 + 6)
+    expect(bloco600).toContain('.nova-no-media')
+    // não vazou para o bloco de 900
+    const bloco900 = out.slice(i900, out.indexOf('\n    }', i900) + 6)
+    expect(bloco900).not.toContain('.nova-no-media')
+    reparse(out)
+  })
+
+  it('arquivo sem NENHUM @media: regra nova na raiz vai para o fim, sem quebrar', () => {
+    const html = `<!DOCTYPE html>
+<html>
+<head>
+<style>
+.a { color: red; }
+.b { color: blue; }
+</style>
+</head>
+<body></body>
+</html>`
+    const ctx = index(html)
+    const ed = new Editor(ctx)
+    ed.addRuleTo(ctx.root, '.nova', { color: 'green' })
+    const out = ed.toString()
+
+    expect(out.indexOf('.nova {')).toBeGreaterThan(out.indexOf('.b {'))
+    reparse(out)
+  })
+})
+
 describe('ensureMedia', () => {
   it('reaproveita o bloco quando o breakpoint já existe', () => {
     const ctx = load(fixture('minimo.html'))
