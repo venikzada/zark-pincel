@@ -1,7 +1,7 @@
 import MagicString from 'magic-string'
 import * as CSSselect from 'css-select'
-import type { AtRule } from 'postcss'
 import type { DocContext } from './load.js'
+import { isEditableRule, mediaOf } from './convention.js'
 
 export interface StampedRule {
   selector: string
@@ -45,13 +45,13 @@ export function stamp(ctx: DocContext, overlayScript: string): Stamped {
 
   const rules: StampedRule[] = []
   ctx.root.walkRules(r => {
-    const parent = r.parent
-    const media = parent && parent.type === 'atrule' && (parent as AtRule).name === 'media'
-      ? (parent as AtRule).params
-      : null
+    // Regra dentro de @supports/@keyframes/@layer/@container não é a regra
+    // da raiz — expô-la em __ZK_RULES faz o cliente achar que ela governa,
+    // pedir gravação nela, e a tela não mudar (I1). Omitimos por completo.
+    if (!isEditableRule(r)) return
     rules.push({
       selector: r.selector,
-      media,
+      media: mediaOf(r),
       props: r.nodes.filter(n => n.type === 'decl').map(n => (n as { prop: string }).prop),
     })
   })

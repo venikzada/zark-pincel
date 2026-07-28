@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { fileURLToPath } from 'node:url'
-import { load } from '../../src/server/load.js'
+import { load, index } from '../../src/server/load.js'
 import { detectConvention, findRule, findMedia, parseMediaQuery } from '../../src/server/convention.js'
 
 const fixture = (n: string) => fileURLToPath(new URL(`../fixtures/${n}`, import.meta.url))
@@ -22,8 +22,13 @@ describe('convenção de breakpoint', () => {
 
   it('ignora @media não dimensional', () => {
     const info = detectConvention(load(fixture('landing.html')))
-    // prefers-reduced-motion não pode virar breakpoint
-    expect(info.bps.every(b => Number.isFinite(b.px))).toBe(true)
+    // landing.html tem exatamente 2 @media: (max-width: 760px) e
+    // (prefers-reduced-motion: reduce) — só o primeiro é dimensional.
+    // `b.px` é sempre finito por construção (Number(regex) ou nunca entra
+    // no array), então `every(Number.isFinite)` era tautológico e não
+    // provava que o não-dimensional foi de fato excluído.
+    expect(info.bps).toHaveLength(1)
+    expect(info.bps.some(b => b.px === 760 && b.kind === 'max')).toBe(true)
   })
 
   it('parseMediaQuery lê min e max, e rejeita o resto', () => {
@@ -52,5 +57,56 @@ describe('localização de regras', () => {
   it('findMedia acha o bloco pelo params', () => {
     expect(findMedia(ctx, '(max-width: 600px)')?.params).toBe('(max-width: 600px)')
     expect(findMedia(ctx, '(max-width: 999px)')).toBeNull()
+  })
+})
+
+describe('findRule ignora regra dentro de @supports/@keyframes/@layer (I1)', () => {
+  const html = `<!DOCTYPE html>
+<html>
+<head>
+  <style>
+    @supports (display: grid) {
+      .card { font-size: 10px; }
+    }
+    @keyframes girar {
+      0% { transform: rotate(0deg); }
+      100% { transform: rotate(360deg); }
+    }
+    @layer base {
+      .card { font-size: 30px; }
+    }
+    .card { font-size: 20px; }
+  </style>
+</head>
+<body>
+  <div class="card">a</div>
+</body>
+</html>`
+
+  it('acha a regra da RAIZ, não a de dentro do @supports/@layer', () => {
+    const ctx = index(html)
+    const achada = findRule(ctx, '.card')
+    expect(achada).not.toBeNull()
+    // a regra certa é a da raiz (font-size: 20px), não a de @supports (10px)
+    // nem a de @layer (30px) — as duas são casamento de seletor, mas
+    // não-editáveis por estarem dentro de outra at-rule
+    const declFontSize = achada!.nodes.find(n => n.type === 'decl' && n.prop === 'font-size')
+    expect(declFontSize && 'value' in declFontSize ? declFontSize.value : null).toBe('20px')
+  })
+
+  it('devolve null quando o seletor SÓ existe dentro de @supports/@keyframes/@layer', () => {
+    const soDentro = `<!DOCTYPE html>
+<html>
+<head>
+  <style>
+    @supports (display: grid) { .only-supports { color: red; } }
+    @keyframes girar { 0% { opacity: 0; } 100% { opacity: 1; } }
+  </style>
+</head>
+<body></body>
+</html>`
+    const ctx = index(soDentro)
+    expect(findRule(ctx, '.only-supports')).toBeNull()
+    expect(findRule(ctx, '0%')).toBeNull()
   })
 })

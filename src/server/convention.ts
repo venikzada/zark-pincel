@@ -46,18 +46,40 @@ export function detectConvention(ctx: DocContext): ConventionInfo {
   return { convention, min, max, bps }
 }
 
-/** Params do @media que contém a regra, ou null se ela está na raiz. */
-function mediaOf(rule: Rule): string | null {
+/** Params do @media que contém a regra, ou null se ela está na raiz (ou dentro de outra at-rule). */
+export function mediaOf(rule: Rule): string | null {
   const parent = rule.parent
   return parent && parent.type === 'atrule' && (parent as AtRule).name === 'media'
     ? (parent as AtRule).params
     : null
 }
 
+/**
+ * Uma regra é editável pelo M1 quando NENHUM ancestral é uma at-rule
+ * diferente de @media. `@supports`, `@keyframes`, `@layer`, `@container` etc.
+ * mudam o que a regra dentro deles significa (condicional, não-cascata,
+ * seletor de porcentagem) — tratá-las como "regra da raiz" faz o motor
+ * escrever no bloco errado e a tela não mudar (I1). A spec §9.2 previa
+ * degradar para "só editar valor existente"; a correção mínima aqui é
+ * marcar como não-editável e nunca oferecer essas regras para escrita.
+ */
+export function isEditableRule(rule: Rule): boolean {
+  let node = rule.parent
+  while (node && node.type === 'atrule') {
+    // postcss não expõe `Container.parent` como união discriminada — depois
+    // de confirmar `type === 'atrule'` o cast nomeado é a única forma de
+    // enxergar `.name` sem `any`.
+    if ((node as AtRule).name !== 'media') return false
+    node = node.parent
+  }
+  return true
+}
+
 export function findRule(ctx: DocContext, selector: string, mediaParams: string | null = null): Rule | null {
   let found: Rule | null = null
   ctx.root.walkRules(r => {
-    if (!found && r.selector === selector && mediaOf(r) === mediaParams) found = r
+    if (found || !isEditableRule(r)) return
+    if (r.selector === selector && mediaOf(r) === mediaParams) found = r
   })
   return found
 }

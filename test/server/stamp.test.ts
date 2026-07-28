@@ -53,6 +53,43 @@ describe('stamp', () => {
     expect(s.rules.some(r => r.selector === '.hero h1')).toBe(true)
   })
 
+  it('regra dentro de @supports/@keyframes/@layer NÃO aparece em __ZK_RULES (I1)', () => {
+    const html = `<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <style>
+    @supports (display: grid) {
+      .card { font-size: 10px; }
+    }
+    @keyframes girar {
+      0% { transform: rotate(0deg); }
+      100% { transform: rotate(360deg); }
+    }
+    @layer base {
+      .card { font-size: 30px; }
+    }
+    .card { font-size: 20px; }
+  </style>
+</head>
+<body>
+  <div class="card">a</div>
+</body>
+</html>`
+    const ctx = index(html)
+    const s = stamp(ctx, '/* overlay */')
+
+    // só a regra da RAIZ aparece — a de @supports e a de @layer, mesmo
+    // seletor, ficam de fora por completo
+    const doCard = s.rules.filter(r => r.selector === '.card')
+    expect(doCard).toHaveLength(1)
+    expect(doCard[0]?.media).toBeNull()
+
+    // seletores de porcentagem do @keyframes não são seletor CSS nenhum —
+    // não podem vazar como se fossem regra da raiz
+    expect(s.rules.some(r => r.selector === '0%')).toBe(false)
+    expect(s.rules.some(r => r.selector === '100%')).toBe(false)
+  })
+
   it('escapa </script no payload de __ZK_RULES para não fechar a tag mais cedo', () => {
     const html = `<!DOCTYPE html>
 <html lang="pt-BR">
