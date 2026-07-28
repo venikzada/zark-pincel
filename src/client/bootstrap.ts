@@ -49,6 +49,21 @@ const MENSAGEM_CONEXAO_PERDIDA = 'conexão perdida com o servidor — recarregue
  */
 export function bootstrap(deps: BootstrapDeps = {}): Bootstrap {
   const host = document.createElement('div')
+  // O host precisa formar seu PRÓPRIO contexto de empilhamento, acima de
+  // qualquer coisa da página. Confiar só no z-index de cada filho do shadow
+  // root (.contorno/.painel) não basta: se a página tiver um ancestral com
+  // position+z-index (comum em hero sections com camadas), a comparação de
+  // pintura pode acontecer nesse nível, e nossos filhos nunca escapam dele.
+  // `isolation: isolate` cria o contexto mesmo sem position, mas só afeta a
+  // ORDEM DOS FILHOS entre si — para o HOST ganhar da página, ele também
+  // precisa de `position` (isolation sozinho não ativa z-index) e do mesmo
+  // z-index máximo usado no `.contorno`/`.painel`. `relative` em vez de
+  // `fixed` porque o host não tem conteúdo em fluxo normal (contorno/painel
+  // são fixed, não contribuem pro box do host) — ele fica com área zero e
+  // não desloca nada nem intercepta cliques por conta própria.
+  host.style.position = 'relative'
+  host.style.zIndex = '2147483647'
+  host.style.isolation = 'isolate'
   document.body.append(host)
   const root = host.attachShadow({ mode: 'open' })
 

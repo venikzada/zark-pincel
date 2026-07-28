@@ -15,9 +15,53 @@ export function selecionavel(el: Element): { ok: true } | { ok: false; motivo: s
     : { ok: false, motivo: 'Este elemento foi criado por JavaScript e não existe no arquivo. Não há onde gravar a edição.' }
 }
 
+/**
+ * Um elemento é "significativo" (candidato real a alvo de edição) quando tem
+ * id, tem classe do AUTOR (não interna do pincel), ou é bloco. `em`/`span`/`a`
+ * sem classe são só marcação de texto dentro de algo maior — quem clicou não
+ * "percebeu" ter clicado neles, percebeu ter clicado no parágrafo/título.
+ */
+function elementoSignificativo(el: Element): boolean {
+  if (el.id) return true
+  if ([...el.classList].some(c => !CLASSES_INTERNAS.test(c))) return true
+
+  // display computado: string vazia é o caso do happy-dom pra tags que a
+  // folha de estilo padrão dele não define explicitamente (em, strong, span,
+  // a, etc. — happy-dom só define display pra tags de bloco conhecidas). O
+  // valor INICIAL da propriedade CSS `display` é `inline`, e é isso que
+  // tratamos como fallback: não é um jeito de "passar no teste", é a mesma
+  // semântica que um navegador real aplicaria a uma tag sem regra própria.
+  const display = getComputedStyle(el).display || 'inline'
+  return display !== 'inline'
+}
+
+/**
+ * Sobe da folha devolvida por `elementFromPoint` até achar um ancestral
+ * significativo E carimbado — nunca passa de `body`. Também nunca escolhe um
+ * ancestral que ocupe mais de 40% do viewport no meio do caminho: se o PRÓXIMO
+ * candidato for grande demais, para no último candidato menor (mesmo que ele
+ * não seja "significativo" por si só) — subir até um container gigante seria
+ * pior do que ficar na folha.
+ */
+function subirAteSignificativo(el: Element, viewportArea: number): Element {
+  let atual = el
+  while (atual !== document.body) {
+    if (elementoSignificativo(atual) && atual.hasAttribute('data-zk-id')) break
+
+    const pai = atual.parentElement
+    if (!pai) break
+
+    const r = pai.getBoundingClientRect()
+    if (r.width * r.height > viewportArea * 0.4) break   // teto: não sobe pro candidato grande demais
+
+    atual = pai
+  }
+  return atual
+}
+
 /** Se o candidato ocupa mais de 40% do viewport, ele é container: desce para o filho. */
 export function escolherAlvo(el: Element, viewportArea: number, ponto?: { x: number; y: number }): Element {
-  let atual = el
+  let atual = subirAteSignificativo(el, viewportArea)
   for (let i = 0; i < 4; i++) {
     const r = atual.getBoundingClientRect()
     if (r.width * r.height <= viewportArea * 0.4) break
@@ -133,7 +177,7 @@ export function montarOverlay(root: ShadowRoot, enviar: (m: unknown) => void): O
   const style = document.createElement('style')
   style.textContent = `
     .contorno { position: fixed; pointer-events: none; border: 2px solid #F56F10; z-index: 2147483647; }
-    .painel { position: fixed; right: 16px; bottom: 16px; background: #16130f; color: #f6f2ec;
+    .painel { position: fixed; right: 16px; bottom: 16px; z-index: 2147483647; background: #16130f; color: #f6f2ec;
               font: 13px/1.4 ui-monospace, monospace; padding: 12px 14px; border-radius: 10px;
               border: 1px solid rgba(246,242,236,.16); min-width: 260px; }
     .painel b { color: #F56F10; }

@@ -101,6 +101,35 @@ describe('montagem', () => {
   })
 })
 
+describe('defeito (1) — painel não fica atrás da página (z-index / contexto de empilhamento)', () => {
+  // Prova isolada do bug reportado por CDP: clicar nas coordenadas do botão
+  // #mais atingia `.container` da PÁGINA, porque `.painel` tinha z-index:auto
+  // e por isso participava do empilhamento normal — a página podia pintar
+  // por cima dele. Falsificação: remover o z-index do `.painel` (overlay.ts)
+  // ou o position/isolation do host (bootstrap.ts) faz este teste falhar.
+  it('o painel tem z-index computado maior que zero', () => {
+    const { socket } = criarSocketFalso()
+    const { root } = montar({ criarSocket: () => socket })
+
+    const painel = root.querySelector('.painel')
+    expect(painel).not.toBeNull()
+    const z = getComputedStyle(painel as Element).zIndex
+    expect(z).not.toBe('auto')
+    expect(Number(z)).toBeGreaterThan(0)
+  })
+
+  it('o host forma seu próprio contexto de empilhamento acima da página (isolation + position + z-index)', () => {
+    const { socket } = criarSocketFalso()
+    const { host } = montar({ criarSocket: () => socket })
+
+    const cs = getComputedStyle(host)
+    expect(cs.isolation).toBe('isolate')
+    expect(cs.position).not.toBe('static')
+    expect(cs.zIndex).not.toBe('auto')
+    expect(Number(cs.zIndex)).toBeGreaterThan(0)
+  })
+})
+
 describe('seleção e round-trip de clique', () => {
   it('clicar num elemento carimbado seleciona, e o botão A+ envia um patch de font-size bem formado', () => {
     document.body.innerHTML = `<h1 data-zk-id="1" id="t">Título</h1>`
