@@ -135,7 +135,7 @@ describe('execute — o pipeline completo', () => {
         media: null, targetSelector: '.titulo',
       }
       execute(new Editor(ctx), ctx, req, decide(ctx, req))
-    }).toThrow()
+    }).toThrow(/proibido pela política/)
   })
 
   it('nível 3 num @media que ainda não existe: ensureMedia cria o bloco na posição certa', () => {
@@ -172,6 +172,48 @@ describe('execute — o pipeline completo', () => {
     }
     const d = decide(ctx, req)
     expect(d.level).toBe(3)
-    expect(() => execute(new Editor(ctx), ctx, req, d)).toThrow()
+    expect(() => execute(new Editor(ctx), ctx, req, d)).toThrow(/não dimensional/)
+  })
+})
+
+describe('execute — barreira de saneamento de prop/value na fronteira (I3)', () => {
+  const ctx = load(fixture('minimo.html'))
+  const reqBase = (over: Partial<PatchRequest>): PatchRequest => ({
+    selector: '.titulo', prop: 'font-size', value: '34px', media: null, targetSelector: '.titulo', ...over,
+  })
+
+  it('rejeita value com ; escondendo uma segunda declaração', () => {
+    const req = reqBase({ value: '34px; position: absolute' })
+    expect(() => execute(new Editor(ctx), ctx, req, decide(ctx, req))).toThrow(/proibido pela política/)
+  })
+
+  it('rejeita !important em qualquer capitalização (case-insensitive em CSS)', () => {
+    const req = reqBase({ prop: 'line-height', value: '1.2 !IMPORTANT' })
+    expect(() => execute(new Editor(ctx), ctx, req, decide(ctx, req))).toThrow(/proibido pela política/)
+  })
+
+  it('rejeita prop com caractere de fronteira CSS', () => {
+    const req = reqBase({ prop: 'font-size; color', value: '10px' })
+    expect(() => execute(new Editor(ctx), ctx, req, decide(ctx, req))).toThrow(/proibido pela política/)
+  })
+
+  it('rejeita value tentando fechar/abrir um bloco novo com { e }', () => {
+    const req = reqBase({ value: '10px } .x { color: red' })
+    expect(() => execute(new Editor(ctx), ctx, req, decide(ctx, req))).toThrow(/proibido pela política/)
+  })
+
+  // e se tiver mais de um vetor por campo? — cobre prop E value, cada um com
+  // seu próprio caractere proibido, para não deixar um dos dois sem barreira
+  it('rejeita quando o caractere proibido está em prop, mesmo com value limpo', () => {
+    const req = reqBase({ prop: '{ color', value: 'red' })
+    expect(() => execute(new Editor(ctx), ctx, req, decide(ctx, req))).toThrow(/proibido pela política/)
+  })
+
+  it('valores LEGÍTIMOS com parênteses e vírgulas continuam passando — o validador não pode virar bloqueio burro', () => {
+    const legitimos = ['clamp(2rem, 5vw, 4rem)', 'rgb(1, 2, 3)', 'var(--lava)']
+    for (const value of legitimos) {
+      const req = reqBase({ value })
+      expect(() => execute(new Editor(ctx), ctx, req, decide(ctx, req))).not.toThrow()
+    }
   })
 })

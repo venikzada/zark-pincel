@@ -53,11 +53,37 @@ export function decide(ctx: DocContext, req: PatchRequest): Decision {
   return { level: 3, kind: 'create-rule', media: req.media, targets }
 }
 
-/** Aplica a decisão no Editor. Nunca escreve !important. */
-export function execute(ed: Editor, ctx: DocContext, req: PatchRequest, d: Decision): void {
-  if (req.value.includes('!important')) {
+// `;`, `{` e `}` são fronteira de CSS: se passarem crus por `prop`/`value` até
+// o Editor, o texto interpolado literalmente (`${prop}: ${value};`) deixa de
+// ser UMA declaração e vira "o que o autor do payload quis" — uma segunda
+// declaração, ou uma regra nova. `!important` é case-insensitive em CSS e
+// aceita espaço entre `!` e `important`, então a checagem precisa ser regex,
+// não `includes('!important')`.
+const CARACTERES_DE_FRONTEIRA_CSS = /[;{}]/
+const PADRAO_IMPORTANTE = /!\s*important/i
+
+/**
+ * Barreira de saneamento na FRONTEIRA do execute — antes de qualquer
+ * ramo da política chegar a interpolar o texto no Editor. `prop` e `value`
+ * chegam do WebSocket (superfície real a partir do M2: cor, tipografia,
+ * espaçamento); tratar como texto confiável e interpolar direto é a mesma
+ * classe de defeito que este produto existe para eliminar.
+ */
+function validarCampo(campo: 'prop' | 'value', texto: string): void {
+  if (CARACTERES_DE_FRONTEIRA_CSS.test(texto)) {
+    throw new Error(
+      `${campo} contém caractere proibido pela política de gravação (; { ou }): ${JSON.stringify(texto)}`,
+    )
+  }
+  if (PADRAO_IMPORTANTE.test(texto)) {
     throw new Error('!important é proibido pela política de gravação')
   }
+}
+
+/** Aplica a decisão no Editor. Nunca escreve !important. */
+export function execute(ed: Editor, ctx: DocContext, req: PatchRequest, d: Decision): void {
+  validarCampo('prop', req.prop)
+  validarCampo('value', req.value)
 
   switch (d.kind) {
     case 'set-value':
