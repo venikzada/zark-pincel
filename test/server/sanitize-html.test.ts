@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { sanitizeInlineHtml, TAGS_INLINE_PERMITIDAS } from '../../src/shared/sanitize-html.js'
+import { sanitizeInlineHtml, TAGS_INLINE_PERMITIDAS } from '../../src/server/sanitize-html.js'
 
 describe('sanitizeInlineHtml', () => {
   it('preserva texto simples sem tag nenhuma', () => {

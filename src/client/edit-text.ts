@@ -4,7 +4,7 @@
  * ficaria no DOM da página do usuário (a mesma disciplina do feedback visual
  * de estilo em overlay.ts: o que é temporário tem que ser removível).
  */
-import { sanitizeInlineHtml, TAGS_INLINE_PERMITIDAS } from '../shared/sanitize-html.js'
+import { sanitizeInlineHtml, TAGS_INLINE_PERMITIDAS } from './sanitize-html.js'
 
 /**
  * Só filhos de formatação inline (`em`, `strong`, `b`, ...) sobrevivem à

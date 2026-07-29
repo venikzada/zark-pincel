@@ -1,7 +1,7 @@
 import type { DocContext } from './load.js'
 import type { Editor } from './apply.js'
 import { elementoPorZkId, type NoDeTexto } from './zkid.js'
-import { sanitizeInlineHtml, TAGS_INLINE_PERMITIDAS } from '../shared/sanitize-html.js'
+import { sanitizeInlineHtml, TAGS_INLINE_PERMITIDAS } from './sanitize-html.js'
 
 /**
  * Escapa o que quebraria o markup. NÃO escapa aspas: o texto vai para

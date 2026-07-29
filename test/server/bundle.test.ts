@@ -19,4 +19,27 @@ describe('bundleOverlay', () => {
     expect(bundle).toContain('montarOverlay')      // exportada por overlay.ts
     expect(bundle).toContain('resolveGoverning')    // exportada por cascade.ts, usada pelo overlay
   })
+
+  /**
+   * Parte 0 do M2: `src/shared/sanitize-html.ts` (a versão antiga, baseada em
+   * `parse5`) era importada por `edit-text.ts` — e o esbuild arrastava o
+   * `parse5` inteiro pro bundle do navegador, que saltou de ~10 KB para
+   * 308 KB. A correção divide a implementação em duas (servidor com
+   * `parse5`, cliente com DOM nativo via `<template>`) compartilhando só a
+   * lista branca de dados puros — ver `src/shared/sanitize-html-data.ts`.
+   *
+   * Falsificação: trocar o import de `src/client/edit-text.ts` de volta para
+   * `../server/sanitize-html.js` (a versão com `parse5`) faz este teste
+   * falhar com um número de bytes na casa das centenas de milhares.
+   */
+  it('fica abaixo de 40 KB — parse5 não pode vazar pro bundle do navegador', async () => {
+    const bundle = await bundleOverlay()
+    const bytes = Buffer.byteLength(bundle, 'utf8')
+    expect(bytes, `bundle tem ${bytes} bytes`).toBeLessThan(40 * 1024)
+  })
+
+  it('não contém nenhum vestígio do parse5 (nome de pacote, nem o comentário de licença dele)', async () => {
+    const bundle = await bundleOverlay()
+    expect(bundle).not.toMatch(/parse5/i)
+  })
 })
