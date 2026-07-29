@@ -684,6 +684,120 @@ describe.skipIf(!chromePath)('aceitação em Chrome real (CDP) — painel, sele�
     // CSS reparseia limpo
     index(depoisNoDisco)
   }, 20_000)
+
+  it('DEFEITO 1 (m2/barra-ajustes): expandir o grupo Cor não deixa a barra cobrir o .hero h1 selecionado', async () => {
+    /** Retângulo real (fixed viewport) de um seletor da PÁGINA, fora do shadow root. */
+    const retanguloDaPagina = (seletor: string): Promise<{ top: number; left: number; right: number; bottom: number } | null> =>
+      evaluate(cdp, `
+        (() => {
+          const el = document.querySelector(${JSON.stringify(seletor)});
+          if (!el) return null;
+          const r = el.getBoundingClientRect();
+          return { top: r.top, left: r.left, right: r.right, bottom: r.bottom };
+        })()
+      `)
+
+    /** Retângulo + estado de translucidez do `.painel`, dentro do shadow root do overlay. */
+    const retanguloDoPainel = (): Promise<{ top: number; left: number; right: number; bottom: number; translucido: boolean } | null> =>
+      evaluate(cdp, `
+        (() => {
+          const host = ${ACHAR_HOST};
+          const el = host && host.shadowRoot.querySelector('.painel');
+          if (!el) return null;
+          const r = el.getBoundingClientRect();
+          return { top: r.top, left: r.left, right: r.right, bottom: r.bottom, translucido: el.classList.contains('zk-cobrindo') };
+        })()
+      `)
+
+    const sobrepoe = (a: { top: number; left: number; right: number; bottom: number }, b: { top: number; left: number; right: number; bottom: number }): boolean =>
+      !(a.right <= b.left || a.left >= b.right || a.bottom <= b.top || a.top >= b.bottom)
+
+    await scrollIntoViewAndSettle(cdp, '.hero h1')
+    const ponto = await evaluate<{ x: number; y: number } | null>(cdp, RETANGULO_DE('.hero h1'))
+    expect(ponto, 'não achei .hero h1 na página servida').not.toBeNull()
+    if (!ponto) return
+
+    await clickAt(cdp, ponto.x, ponto.y)
+    await waitFor(
+      () => evaluate<boolean>(cdp, `
+        (() => {
+          const host = ${ACHAR_HOST};
+          const painel = host && host.shadowRoot.querySelector('.painel');
+          return !!(painel && painel.textContent.includes('.hero h1'));
+        })()
+      `),
+      { message: 'o painel nunca mostrou a seleção de .hero h1' },
+    )
+
+    // ANTES de expandir qualquer grupo: mesmo invariante de sempre (nunca
+    // cobre, OU — limite honesto — cobre o mínimo possível e fica
+    // translúcida). Não assume "nunca cobre" cru aqui: outros testes deste
+    // MESMO arquivo (ArrowUp/A+ em `.hero h1`, antes deste na suíte) já
+    // aumentaram o font-size dele cumulativamente no disco compartilhado —
+    // dependendo de quantas vezes isso rodou, o alvo pode já estar grande o
+    // bastante pra nenhum canto escapar mesmo ANTES de qualquer grupo abrir.
+    // O que este teste garante de verdade é o DEPOIS (abaixo): a correção
+    // reage à MUDANÇA de tamanho da barra.
+    const alvoAntes = await retanguloDaPagina('.hero h1')
+    const painelAntes = await retanguloDoPainel()
+    expect(alvoAntes, 'não consegui medir .hero h1').not.toBeNull()
+    expect(painelAntes, 'não consegui medir o .painel no shadow root').not.toBeNull()
+    if (!alvoAntes || !painelAntes) return
+    expect(
+      !sobrepoe(painelAntes, alvoAntes) || painelAntes.translucido,
+      'a barra cobre o alvo ANTES de expandir qualquer grupo, sem estar translúcida (nem resolveu, nem assumiu o limite honesto)',
+    ).toBe(true)
+
+    // expande o grupo "Cor" — a barra cresce sem trocar de alvo. O bug do
+    // DEFEITO 1: calcularPosicaoPainel só rodava na renderização da seleção
+    // (antes do <details> abrir), então a posição ficava velha depois do
+    // reflow. A correção (ResizeObserver em layout.ts) recalcula sozinha.
+    const pontoSummaryCor = await evaluate<{ x: number; y: number } | null>(cdp, RETANGULO_DO_SUMMARY('Cor'))
+    expect(pontoSummaryCor, 'não achei o <summary> do grupo Cor no shadow root').not.toBeNull()
+    if (!pontoSummaryCor) return
+    await clickAt(cdp, pontoSummaryCor.x, pontoSummaryCor.y)
+
+    // confirma que o grupo de fato abriu (a amostra --lava só existe com o <details> aberto)
+    await waitFor(
+      () => evaluate<boolean>(cdp, `!!(${RETANGULO_NO_SHADOW('[data-var="--lava"]')})`),
+      { message: 'a amostra --lava nunca apareceu depois de abrir o grupo Cor' },
+    )
+
+    // DEPOIS de expandir: espera o reposicionamento assentar — o
+    // ResizeObserver dispara de forma assíncrona (depois do layout), nunca
+    // no mesmo tick do clique. Sem alvo grande demais, a garantia é "nunca
+    // cobre"; com alvo grande demais, o limite honesto é "translúcido".
+    // FALSIFICABILIDADE: sem o ResizeObserver (código antigo), este waitFor
+    // estoura o timeout — a barra continua na posição velha, cobrindo o
+    // `.hero h1`, sem nunca ficar translúcida (a classe só existe na
+    // correção) — e o teste falha por timeout, não por asserção solta.
+    await waitFor(
+      async () => {
+        const alvo = await retanguloDaPagina('.hero h1')
+        const painel = await retanguloDoPainel()
+        if (!alvo || !painel) return false
+        return !sobrepoe(painel, alvo) || painel.translucido
+      },
+      {
+        timeoutMs: 5_000,
+        message: 'a barra continuou cobrindo .hero h1 depois de expandir o grupo Cor, sem ficar translúcida (nem reposicionou, nem assumiu o limite honesto)',
+      },
+    )
+
+    // Confirma explicitamente qual dos dois casos aconteceu — nunca aceita
+    // silenciosamente "cobre, mas não sei se está translúcido".
+    const alvoDepois = await retanguloDaPagina('.hero h1')
+    const painelDepois = await retanguloDoPainel()
+    expect(alvoDepois).not.toBeNull()
+    expect(painelDepois).not.toBeNull()
+    if (!alvoDepois || !painelDepois) return
+    if (sobrepoe(painelDepois, alvoDepois)) {
+      // .hero h1 grande demais pra qualquer canto escapar: limite honesto.
+      expect(painelDepois.translucido, 'a barra cobre o alvo mas não está translúcida — nem resolveu, nem assumiu o limite').toBe(true)
+    } else {
+      expect(sobrepoe(painelDepois, alvoDepois)).toBe(false)
+    }
+  }, 20_000)
 })
 
 // Sem Chrome/Chromium instalado, `describe.skipIf` acima já pula a suíte

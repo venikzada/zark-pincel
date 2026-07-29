@@ -17,6 +17,7 @@ import type { StampedRule } from '../../server/stamp.js'
 import type { PatchRequest } from '../../server/policy.js'
 import { resolveGoverning } from '../cascade.js'
 import { stepDeclaredValue } from '../css-value.js'
+import { fatorDoPasso } from '../keyboard.js'
 import { variaveisDeCor, montarPegaCor } from './color.js'
 import { TIPOGRAFIA, type Controle } from './typography.js'
 import { ESPACAMENTO } from './spacing.js'
@@ -63,9 +64,16 @@ function montarControlePasso(ctx: ContextoDoPainel, c: Controle): HTMLElement {
 
   const candidato = valorDeReferencia(ctx, c)
   const passo = c.passo ?? 1
+  // Unidade em que `c.passo` foi CALIBRADO (ex.: ESPAÇAMENTO pensa em px) —
+  // stepDeclaredValue reescala o passo quando o valor declarado está numa
+  // unidade diferente (rem/em/%/sem unidade/vw/vh), pra nunca aplicar o
+  // mesmo número de px cru a um rem (16px virando 80px). Sem `c.unidade`
+  // (line-height, opacity), a calibração é "sem unidade" — a mesma notação
+  // fracionária de sempre.
+  const unidadeBase = c.unidade ?? ''
 
   // checagem de ajustabilidade sem mudar nada (passo 0 = mesma notação de volta)
-  const checagem = stepDeclaredValue(candidato, 0)
+  const checagem = stepDeclaredValue(candidato, 0, unidadeBase)
   if (!checagem.ok) {
     const aviso = document.createElement('span')
     aviso.className = 'aviso zk-aviso-controle'
@@ -83,8 +91,8 @@ function montarControlePasso(ctx: ContextoDoPainel, c: Controle): HTMLElement {
   botaoMenos.type = 'button'
   botaoMenos.className = 'zk-menos'
   botaoMenos.textContent = '−'
-  botaoMenos.addEventListener('click', () => {
-    const r = stepDeclaredValue(candidato, -passo)
+  botaoMenos.addEventListener('click', (e: MouseEvent) => {
+    const r = stepDeclaredValue(candidato, -passo, unidadeBase, fatorDoPasso(e))
     if (r.ok) ctx.enviar(pedidoDeEstilo(ctx, c.prop, r.value))
   })
 
@@ -92,8 +100,8 @@ function montarControlePasso(ctx: ContextoDoPainel, c: Controle): HTMLElement {
   botaoMais.type = 'button'
   botaoMais.className = 'zk-mais'
   botaoMais.textContent = '+'
-  botaoMais.addEventListener('click', () => {
-    const r = stepDeclaredValue(candidato, passo)
+  botaoMais.addEventListener('click', (e: MouseEvent) => {
+    const r = stepDeclaredValue(candidato, passo, unidadeBase, fatorDoPasso(e))
     if (r.ok) ctx.enviar(pedidoDeEstilo(ctx, c.prop, r.value))
   })
 
@@ -160,15 +168,33 @@ function montarGrupoCor(root: ShadowRoot, ctx: ContextoDoPainel): HTMLElement {
   return container
 }
 
-/** `<details>` colapsável — `aberto` decide o estado inicial (heurística por tipo de elemento). */
+/**
+ * Estado que o usuário deixou cada grupo NA ÚLTIMA VEZ que mexeu nele —
+ * módulo (não por elemento): trocar de seleção reconstrói a barra do zero
+ * (`innerHTML` limpo em `renderizarSelecao`), então sem isto o grupo "Cor"
+ * sempre voltaria fechado mesmo que o usuário acabasse de abri-lo pra editar
+ * o elemento anterior. Observação de uso do relatório
+ * .superpowers/sdd/m2/barra-ajustes-report.md: mudar uma cor custava 3
+ * cliques (selecionar, abrir Cor, clicar na amostra) porque o grupo sempre
+ * nascia fechado — lembrar a ÚLTIMA escolha do usuário elimina o clique de
+ * abrir de novo pras próximas seleções na mesma sessão, sem inventar
+ * heurística nova por tipo de elemento (que já existe e continua sendo o
+ * PONTO DE PARTIDA — isto só entra depois que o usuário toca o `<details>`
+ * pela primeira vez). Escopo de sessão (recarregar a página esquece) — nunca
+ * vai ao disco, é só UI.
+ */
+const estadoLembradoDoGrupo = new Map<string, boolean>()
+
+/** `<details>` colapsável — `aberto` decide o estado inicial (heurística por tipo de elemento), a não ser que o usuário já tenha decidido diferente nesta sessão (ver `estadoLembradoDoGrupo`). */
 function montarGrupo(titulo: string, conteudo: HTMLElement, aberto: boolean): HTMLElement {
   const details = document.createElement('details')
   details.className = 'zk-grupo'
-  details.open = aberto
+  details.open = estadoLembradoDoGrupo.get(titulo) ?? aberto
 
   const summary = document.createElement('summary')
   summary.textContent = titulo
   details.append(summary, conteudo)
+  details.addEventListener('toggle', () => estadoLembradoDoGrupo.set(titulo, details.open))
   return details
 }
 

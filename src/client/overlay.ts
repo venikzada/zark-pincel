@@ -3,7 +3,7 @@ import { isStepAdjustable, scaleDeclaredValue, VALUE_NOT_ADJUSTABLE_MESSAGE } fr
 import { PASSO_BASE, deltaDaTecla, estaDigitando } from './keyboard.js'
 import { podeEditarTexto, iniciarEdicao } from './edit-text.js'
 import { montarPainel } from './panel/index.js'
-import { reposicionarPainel, limparPosicaoPainel } from './panel/layout.js'
+import { reposicionarPainel, limparPosicaoPainel, observarRedimensionamentoPainel } from './panel/layout.js'
 import type { StampedRule } from '../server/stamp.js'
 import type { PatchRequest } from '../server/policy.js'
 
@@ -226,7 +226,19 @@ export function montarOverlay(root: ShadowRoot, enviar: (m: unknown) => void): O
     .contorno { position: fixed; pointer-events: none; border: 2px solid #F56F10; z-index: 2147483647; }
     .painel { position: fixed; right: 16px; bottom: 16px; z-index: 2147483647; background: #16130f; color: #f6f2ec;
               font: 13px/1.4 ui-monospace, monospace; padding: 12px 14px; border-radius: 10px;
-              border: 1px solid rgba(246,242,236,.16); min-width: 260px; }
+              border: 1px solid rgba(246,242,236,.16); min-width: 260px;
+              /* box-sizing: border-box — layout.ts fixa style.width no valor
+                 já medido por getBoundingClientRect/offsetWidth (o total,
+                 padding+borda inclusos) pra parar o loop de reflow do
+                 DEFEITO 1 (ver comentário de reposicionarPainel). Em
+                 content-box (o padrão), width é só o miolo — cada vez que
+                 fixássemos nele o valor medido, padding+borda (30px) eram
+                 SOMADOS de novo por cima, e o próximo disparo do
+                 ResizeObserver media essa largura já inflada e fixava de
+                 novo: um crescimento sem fim, medido durante o diagnóstico
+                 (30px por frame, indefinidamente). border-box faz width
+                 significar a MESMA coisa que offsetWidth já mede. */
+              box-sizing: border-box; }
     .painel b { color: #F56F10; }
     .aviso { color: #ffb37a; }
     .dica { margin-top: 6px; opacity: .6; font-size: 11px; }
@@ -273,6 +285,13 @@ export function montarOverlay(root: ShadowRoot, enviar: (m: unknown) => void): O
                   border: 1px solid rgba(246,242,236,.24); }
     .zk-amostra-selecionada { outline: 2px solid #F56F10; outline-offset: 1px; }
     .zk-escape-cor { width: 28px; height: 22px; padding: 0; border: 0; background: none; cursor: pointer; }
+
+    /* limite honesto (layout.ts): elemento selecionado grande demais — nenhum
+       canto da barra escapa dele por completo. Em vez de fingir que resolveu,
+       ela fica translúcida (menos interferência com o que está por baixo) e
+       volta ao normal assim que o ponteiro entra nela pra interagir. */
+    .painel.zk-cobrindo { opacity: .55; transition: opacity .12s ease; }
+    .painel.zk-cobrindo:hover { opacity: 1; }
   `
   const contorno = document.createElement('div')
   contorno.className = 'contorno'
@@ -287,6 +306,18 @@ export function montarOverlay(root: ShadowRoot, enviar: (m: unknown) => void): O
   let alvo: Element | null = null
   let govAtual: Governing | null = null
   let mediaAtual: string | null = null
+
+  // DEFEITO 1 (m2/barra-ajustes): o `<details>` de um grupo abre/fecha sem
+  // trocar de alvo — muda só o TAMANHO da barra — e a posição calculada na
+  // última `renderizarSelecao` fica velha. O ResizeObserver recalcula contra
+  // o retângulo ATUAL do alvo (via closure, nunca um retângulo capturado no
+  // momento do render) toda vez que a barra muda de tamanho, e os listeners
+  // de resize/scroll cobrem o outro jeito do retângulo do alvo mudar: a
+  // janela ou a página se moverem embaixo dele.
+  const pararDeObservarPainel = observarRedimensionamentoPainel(
+    painel,
+    () => (alvo ? alvo.getBoundingClientRect() : null),
+  )
   // Guarda o último patch efetivamente enviado — precisa para (1) reenviar
   // com confirmMultiple:true/onlyThis:true quando o servidor pede confirmação
   // e (2) para aplicar o feedback visual imediato quando a resposta `ok` chega.
@@ -740,6 +771,7 @@ export function montarOverlay(root: ShadowRoot, enviar: (m: unknown) => void): O
     // Ver comentário de OverlayHandle.destroy: existe para isolamento de
     // teste, não por um caminho de produção real.
     limparDestaques()
+    pararDeObservarPainel()
     document.removeEventListener('mousemove', aoMoverMouse)
     document.removeEventListener('click', aoClicar, true)
     document.removeEventListener('dblclick', aoDarDuploClique, true)

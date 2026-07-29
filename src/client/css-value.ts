@@ -105,17 +105,58 @@ export function isStepAdjustable(declared: string): boolean {
 }
 
 /**
+ * Escala relativa de cada unidade pro passo aditivo — calibrada pra que o
+ * MESMO `passo` configurado (pensado em px, ex.: 4 nas tabelas de
+ * ESPAÇAMENTO) produza um salto que faça sentido também quando o autor
+ * escreveu o valor em outra notação. Sem isto, um passo de 4 aplicado cru a
+ * `1rem` vira `5rem` (16px → 80px) — um salto de 5x, não os +4px que o
+ * usuário pediu. `''` é o valor sem unidade (line-height, opacity — já
+ * fracionário, passo pequeno de sempre). Decidido em
+ * .superpowers/sdd/m2/barra-ajustes-report.md.
+ */
+const ESCALA_POR_UNIDADE: Record<string, number> = {
+  px: 4,
+  rem: 0.25,
+  em: 0.25,
+  '%': 1,
+  '': 0.05,
+  vw: 0.5,
+  vh: 0.5,
+}
+
+function escalaDaUnidade(unidade: string): number {
+  return ESCALA_POR_UNIDADE[unidade] ?? ESCALA_POR_UNIDADE.px!
+}
+
+/**
  * Passo ADITIVO sobre a notação do autor — usado pelos controles de
  * tipografia/espaçamento do painel (M2): `margin-top`, `padding`, `gap`,
  * `line-height`, `letter-spacing`, `opacity`, `border-radius`. Diferente de
  * `scaleDeclaredValue` (que MULTIPLICA por um fator, o caso do font-size
- * histórico), este soma um incremento fixo na MESMA unidade do valor
- * declarado — 2rem com passo 0.5 vira 2.5rem, nunca 2.5px. `clamp()` não
- * entra aqui: um passo aditivo sobre os três argumentos de um clamp não tem
- * leitura óbvia (a intenção do autor com o clamp é a FORMA da curva, não um
- * deslocamento uniforme) — fica bloqueado, mesma mensagem de sempre.
+ * histórico), este soma um incremento na MESMA unidade do valor declarado —
+ * a unidade NUNCA muda. `clamp()` não entra aqui: um passo aditivo sobre os
+ * três argumentos de um clamp não tem leitura óbvia (a intenção do autor com
+ * o clamp é a FORMA da curva, não um deslocamento uniforme) — fica
+ * bloqueado, mesma mensagem de sempre.
+ *
+ * `unidadeBase` é a unidade em que `passo` foi CALIBRADO por quem chama (ex.:
+ * o painel calibra os passos de ESPAÇAMENTO pensando em px). Quando o valor
+ * declarado está numa unidade diferente, o passo é reescalado pela razão
+ * `escala(unidadeDoValor) / escala(unidadeBase)` — preservando a MAGNITUDE
+ * pretendida, não o número literal. Omitido (2 argumentos, o uso histórico
+ * desta função), o passo é somado cru, sem reescalar — comportamento
+ * inalterado para quem já calibra o próprio passo na unidade certa (ex.:
+ * `letter-spacing` sempre chama com o valor já em `em`).
+ *
+ * `fator` multiplica o passo já reescalado — o mesmo `Shift`×10/`Alt`÷10 dos
+ * botões A+/A- (ver `keyboard.ts#fatorDoPasso`), aplicado por igual aqui.
  */
-export function stepDeclaredValue(declared: string, passo: number): ScaleResult {
+export function stepDeclaredValue(
+  declared: string,
+  passo: number,
+  unidadeBase?: string,
+  fator = 1,
+): ScaleResult {
   const texto = declared.trim()
 
   if (RE_CLAMP.test(texto) || RE_UNSUPPORTED.test(texto)) {
@@ -125,5 +166,8 @@ export function stepDeclaredValue(declared: string, passo: number): ScaleResult 
   const dim = parseDimension(texto)
   if (!dim) return { ok: false, message: VALUE_NOT_ADJUSTABLE_MESSAGE }
 
-  return { ok: true, value: formatDimension({ num: dim.num + passo, unit: dim.unit }, 1) }
+  const proporcao = unidadeBase === undefined ? 1 : escalaDaUnidade(dim.unit) / escalaDaUnidade(unidadeBase)
+  const passoAjustado = passo * proporcao * fator
+
+  return { ok: true, value: formatDimension({ num: dim.num + passoAjustado, unit: dim.unit }, 1) }
 }

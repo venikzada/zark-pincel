@@ -180,11 +180,15 @@ describe('cada controle emite o PatchRequest com a prop certa (cobre o caso plur
 describe('passo respeita a unidade do autor', () => {
   // O passo (4, na definição de ESPACAMENTO) é somado na notação em que o
   // autor ESCREVEU o valor — nunca convertido para px. Declarado em rem, o
-  // resultado continua em rem (mesmo que o número pareça grande): a garantia
-  // é "nunca trocar a unidade", não "normalizar a magnitude entre unidades".
+  // resultado continua em rem — mas o NÚMERO somado é reescalado pra fazer
+  // sentido na unidade (0.25rem, não 4rem cru): 1rem + passo(4px) vira
+  // 1.25rem (equivalente a +4px numa raiz de 16px), nunca 5rem (16px virando
+  // 80px). CORRIGIDO — a asserção '1rem' -> '5rem' encodava o DEFEITO 2
+  // (o passo aditivo ignorando a escala da unidade); ver
+  // .superpowers/sdd/m2/barra-ajustes-report.md.
   it.each([
     ['16px', '20px'],
-    ['1rem', '5rem'],
+    ['1rem', '1.25rem'],
   ])('padding declarado em %s vira %s (nunca converte unidade)', (declarado, esperado) => {
     document.body.innerHTML = `<div class="alvo" id="d">x</div>`
     const el = document.getElementById('d')!
@@ -272,5 +276,39 @@ describe('ergonomia — grupos colapsáveis, só o relevante abre sozinho', () =
 
     const cor = [...root.querySelectorAll('details')].find(g => g.querySelector('summary')?.textContent === 'Cor')
     expect(cor?.open).toBe(false)
+  })
+
+  // Ergonomia adicional (avaliação do relatório .superpowers/sdd/m2/barra-ajustes-report.md):
+  // mudar uma cor custava 3 cliques (selecionar, abrir Cor, clicar na
+  // amostra) porque o grupo sempre nascia fechado de novo a cada seleção.
+  // Este teste roda POR ÚLTIMO neste arquivo de propósito — `estadoLembradoDoGrupo`
+  // é estado de MÓDULO (a barra é reconstruída do zero a cada seleção, sem
+  // isto o grupo esqueceria), então mexer nele aqui não pode interferir nos
+  // testes anteriores (que checam o estado inicial limpo, heurístico).
+  it('lembra que o usuário abriu o grupo Cor manualmente — a PRÓXIMA seleção já nasce com ele aberto', () => {
+    document.body.innerHTML = `<h1 class="a" id="h1">x</h1><div class="b" id="d2">y</div>`
+
+    const elH1 = document.getElementById('h1')!
+    const { ctx: ctx1 } = montarContexto(elH1, [])
+    const root1 = document.createElement('div').attachShadow({ mode: 'open' })
+    root1.append(montarPainel(root1, ctx1))
+
+    const cor1 = [...root1.querySelectorAll('details')].find(g => g.querySelector('summary')?.textContent === 'Cor')!
+    expect(cor1.open, 'começa fechado, como sempre').toBe(false)
+
+    // usuário clica no <summary> pra abrir — o navegador alterna `.open` e
+    // dispara 'toggle' nativamente; aqui simulamos os dois passos.
+    cor1.open = true
+    cor1.dispatchEvent(new Event('toggle'))
+
+    // NOVA seleção, elemento DIFERENTE — sem o usuário precisar clicar em
+    // "Cor" de novo, ela já nasce aberta.
+    const elDiv = document.getElementById('d2')!
+    const { ctx: ctx2 } = montarContexto(elDiv, [])
+    const root2 = document.createElement('div').attachShadow({ mode: 'open' })
+    root2.append(montarPainel(root2, ctx2))
+
+    const cor2 = [...root2.querySelectorAll('details')].find(g => g.querySelector('summary')?.textContent === 'Cor')!
+    expect(cor2.open, 'a barra deveria lembrar que o usuário abriu Cor manualmente').toBe(true)
   })
 })

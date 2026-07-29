@@ -157,3 +157,70 @@ describe('stepDeclaredValue — passo ADITIVO respeita a unidade do autor (paine
     expect(r2).toEqual({ ok: true, value: '3rem' })
   })
 })
+
+describe('stepDeclaredValue — DEFEITO 2: passo reescalado pela unidade quando `unidadeBase` é informada', () => {
+  // O painel calibra o passo das tabelas de ESPAÇAMENTO em px (4) — mas o
+  // autor pode ter escrito o valor em rem/em/%/sem unidade/vw/vh. Passando
+  // `unidadeBase` ('px', o que o painel usa), o passo é reescalado pela
+  // razão entre as escalas de cada unidade — nunca aplicado cru. Cada caso
+  // cobre passo positivo E negativo, na mesma unidade.
+  it.each([
+    ['24px', 4, '28px'],
+    ['24px', -4, '20px'],
+    ['1rem', 4, '1.25rem'],
+    ['1rem', -4, '0.75rem'],
+    ['0.5em', 4, '0.75em'],
+    ['0.5em', -4, '0.25em'],
+    ['20%', 4, '21%'],
+    ['20%', -4, '19%'],
+    ['1.4', 4, '1.45'],
+    ['1.4', -4, '1.35'],
+    ['50vw', 4, '50.5vw'],
+    ['50vw', -4, '49.5vw'],
+    ['50vh', 4, '50.5vh'],
+    ['50vh', -4, '49.5vh'],
+  ])('%s com passo calibrado em px (%d) vira %s — nunca o salto cru', (declarado, passo, esperado) => {
+    expect(stepDeclaredValue(declarado, passo, 'px')).toEqual({ ok: true, value: esperado })
+  })
+
+  it('FALSIFICABILIDADE: sem `unidadeBase`, o mesmo passo(4) aplicado cru a 1rem produz o salto absurdo do defeito (5rem) — prova que é a reescala que corrige, não outra coisa', () => {
+    expect(stepDeclaredValue('1rem', 4)).toEqual({ ok: true, value: '5rem' })
+  })
+
+  it('a unidade do autor nunca muda — entra rem, sai rem (mesmo em várias unidades diferentes)', () => {
+    for (const [declarado, unidade] of [['1rem', 'rem'], ['0.5em', 'em'], ['20%', '%'], ['50vw', 'vw'], ['50vh', 'vh']] as const) {
+      const r = stepDeclaredValue(declarado, 4, 'px')
+      expect(r.ok).toBe(true)
+      if (r.ok) expect(r.value.endsWith(unidade)).toBe(true)
+    }
+    // sem unidade continua sem unidade — não ganha nem perde notação
+    const semUnidade = stepDeclaredValue('1.4', 4, 'px')
+    expect(semUnidade).toEqual({ ok: true, value: '1.45' })
+  })
+})
+
+describe('stepDeclaredValue — modificadores Shift (×10) e Alt (÷10) sobre o passo JÁ reescalado', () => {
+  it.each([
+    ['24px', 10, '64px'],   // 4 * 10 = 40 -> 24+40
+    ['1rem', 10, '3.5rem'], // 4*0.0625*10=2.5 -> 1+2.5
+    ['0.5em', 10, '3em'],   // 4*0.0625*10=2.5 -> 0.5+2.5
+    ['20%', 10, '30%'],     // 4*0.25*10=10 -> 20+10
+    ['1.4', 10, '1.9'],     // 4*0.0125*10=0.5 -> 1.4+0.5
+  ])('Shift: %s com passo(4,px) ×10 vira %s', (declarado, fator, esperado) => {
+    expect(stepDeclaredValue(declarado, 4, 'px', fator)).toEqual({ ok: true, value: esperado })
+  })
+
+  it.each([
+    ['24px', 0.1, '24.4px'],   // 4*0.1=0.4
+    ['1rem', 0.1, '1.025rem'], // 4*0.0625*0.1=0.025
+    ['0.5em', 0.1, '0.525em'], // 4*0.0625*0.1=0.025
+    ['20%', 0.1, '20.1%'],     // 4*0.25*0.1=0.1
+    ['1.4', 0.1, '1.405'],     // 4*0.0125*0.1=0.005
+  ])('Alt: %s com passo(4,px) ÷10 vira %s', (declarado, fator, esperado) => {
+    expect(stepDeclaredValue(declarado, 4, 'px', fator)).toEqual({ ok: true, value: esperado })
+  })
+
+  it('modificador negativo (passo negativo com Shift) também reescala corretamente', () => {
+    expect(stepDeclaredValue('1rem', -4, 'px', 10)).toEqual({ ok: true, value: '-1.5rem' })
+  })
+})

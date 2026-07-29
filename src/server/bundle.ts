@@ -22,6 +22,15 @@ export async function bundleOverlay(entry?: string): Promise<string> {
     target: 'es2022',
     platform: 'browser',
     write: false,
+    // Whitespace/sintaxe fora do bundle que vai pro navegador — não
+    // identificadores: `minifyIdentifiers` fica de fora de propósito, pra
+    // `montarOverlay`/`resolveGoverning` continuarem legíveis no bundle
+    // (bundle.test.ts confere a presença literal desses nomes). O código
+    // fonte comentado em PT-BR (parte do padrão do repo) infla bastante o
+    // bundle sem isso — a barra de ferramentas do M2 cresceu o suficiente
+    // pra estourar os 40 KiB sem esta economia.
+    minifyWhitespace: true,
+    minifySyntax: true,
   })
 
   const arquivo = resultado.outputFiles[0]
