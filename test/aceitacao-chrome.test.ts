@@ -20,6 +20,7 @@ import { mediaOf } from '../src/server/convention.js'
 import { findChrome, launchHeadlessChrome, type ChromeHandle } from './support/chrome.js'
 import { connectToTab, evaluate, clickAt, dblClickAt, pressKey, insertText, type CdpConnection } from './support/cdp.js'
 import { waitFor } from './support/wait-for.js'
+import { scrollIntoViewAndSettle } from './support/scroll.js'
 
 const fixture = (n: string) => fileURLToPath(new URL(`./fixtures/${n}`, import.meta.url))
 
@@ -263,7 +264,11 @@ describe.skipIf(!chromePath)('aceitação em Chrome real (CDP) — painel, sele�
   it('duplo-clique num <p>, digitar e Enter grava o texto novo no arquivo — sem contenteditable no disco', async () => {
     // #problema .eyebrow é significativo por CLASSE (não é uma folha inline
     // dentro de algo maior) e é só texto — exatamente o caso que
-    // podeEditarTexto aceita.
+    // podeEditarTexto aceita. Fica abaixo da dobra (a landing revela seções
+    // com IntersectionObserver): rola até ele estar realmente clicável antes
+    // de medir o retângulo, senão o duplo-clique cai fora da página inteira.
+    await scrollIntoViewAndSettle(cdp, '#problema .eyebrow')
+
     const ponto = await evaluate<{ x: number; y: number } | null>(cdp, RETANGULO_DE('#problema .eyebrow'))
     expect(ponto, 'não achei #problema .eyebrow na página servida').not.toBeNull()
     if (!ponto) return
