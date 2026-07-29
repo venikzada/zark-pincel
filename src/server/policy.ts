@@ -3,16 +3,20 @@ import type { Declaration, Rule } from 'postcss'
 import type { DocContext } from './load.js'
 import { findMedia, findRule, parseMediaQuery } from './convention.js'
 import type { Editor } from './apply.js'
+import { setText } from './text.js'
 
-export interface PatchRequest {
-  selector: string
-  prop: string
-  value: string
-  media: string | null
-  targetSelector: string
-}
+/**
+ * União discriminada por `kind`: uma edição de ESTILO (CSS, o motor do M1) ou
+ * uma edição de TEXTO (HTML, via text.ts). As duas chegam pelo mesmo
+ * WebSocket como `{ type: 'patch', req: PatchRequest, ... }` — o campo `kind`
+ * é o que separa as duas famílias de decisão/execução daqui pra frente.
+ */
+export type PatchRequest =
+  | { kind: 'style'; selector: string; prop: string; value: string; media: string | null; targetSelector: string }
+  | { kind: 'text'; zkId: number; texto: string }
 
 export type Decision =
+  | { level: 0; kind: 'set-text'; zkId: number; targets: 1 }
   | { level: 1; kind: 'set-value'; rule: Rule; targets: number }
   | { level: 2; kind: 'add-decl'; rule: Rule; targets: number }
   | { level: 3; kind: 'create-rule'; media: string | null; targets: number }
@@ -33,6 +37,12 @@ export function countTargets(ctx: DocContext, selector: string): number {
  * O nível 4 (inline) é fallback declarado, nunca conveniência.
  */
 export function decide(ctx: DocContext, req: PatchRequest): Decision {
+  // Texto não tem nível: não passa pela cascata CSS, não conta alvos (é
+  // sempre o próprio elemento carimbado) e não pede confirmação.
+  if (req.kind === 'text') {
+    return { level: 0, kind: 'set-text', zkId: req.zkId, targets: 1 }
+  }
+
   const targets = countTargets(ctx, req.targetSelector)
 
   if (!req.selector.trim()) {
@@ -87,6 +97,16 @@ function validarCampo(campo: 'prop' | 'value' | 'selector', texto: string): void
 
 /** Aplica a decisão no Editor. Nunca escreve !important. */
 export function execute(ed: Editor, ctx: DocContext, req: PatchRequest, d: Decision): void {
+  // Texto sai por um caminho totalmente separado do de estilo: não há
+  // selector/prop/value pra validar aqui, e text.ts já faz sua própria
+  // recusa (elemento com filhos elementares, elemento inexistente).
+  if (d.kind === 'set-text') {
+    if (req.kind !== 'text') throw new Error('decisão de texto incompatível com pedido de estilo')
+    setText(ed, ctx, d.zkId, req.texto)
+    return
+  }
+  if (req.kind === 'text') throw new Error('pedido de texto incompatível com decisão de estilo')
+
   validarCampo('selector', req.selector)
   validarCampo('prop', req.prop)
   validarCampo('value', req.value)

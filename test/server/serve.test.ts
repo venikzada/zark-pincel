@@ -48,7 +48,7 @@ describe('serve', () => {
 
     const r = await trocar(ws, {
       type: 'patch', sha,
-      req: { selector: '.titulo', prop: 'font-size', value: '34px', media: null, targetSelector: '.titulo' },
+      req: { kind: 'style', selector: '.titulo', prop: 'font-size', value: '34px', media: null, targetSelector: '.titulo' },
     })
 
     expect(r.type).toBe('ok')
@@ -63,7 +63,7 @@ describe('serve', () => {
 
     const r = await trocar(ws, {
       type: 'patch', sha,
-      req: { selector: '.card', prop: 'opacity', value: '0.5', media: null, targetSelector: '.card' },
+      req: { kind: 'style', selector: '.card', prop: 'opacity', value: '0.5', media: null, targetSelector: '.card' },
     })
 
     expect(r.type).toBe('confirm')
@@ -78,7 +78,7 @@ describe('serve', () => {
 
     const r = await trocar(ws, {
       type: 'patch', sha, confirmMultiple: true,
-      req: { selector: '.card', prop: 'opacity', value: '0.5', media: null, targetSelector: '.card' },
+      req: { kind: 'style', selector: '.card', prop: 'opacity', value: '0.5', media: null, targetSelector: '.card' },
     })
 
     expect(r.type).toBe('ok')
@@ -90,7 +90,7 @@ describe('serve', () => {
     const ws = await conectar()
     const r = await trocar(ws, {
       type: 'patch', sha: 'shavelho'.repeat(8),
-      req: { selector: '.titulo', prop: 'font-size', value: '34px', media: null, targetSelector: '.titulo' },
+      req: { kind: 'style', selector: '.titulo', prop: 'font-size', value: '34px', media: null, targetSelector: '.titulo' },
     })
     expect(r.type).toBe('conflict')
     ws.close()
@@ -103,7 +103,7 @@ describe('serve', () => {
     const r = await trocar(ws, {
       type: 'patch', sha,
       req: {
-        selector: '.titulo', prop: 'font-size', value: '24px',
+        kind: 'style', selector: '.titulo', prop: 'font-size', value: '24px',
         media: '(max-width: 600px)', targetSelector: '.titulo',
       },
     })
@@ -134,7 +134,7 @@ describe('serve', () => {
 
     const r = await trocar(ws, {
       type: 'patch', sha,
-      req: { selector: '.titulo', prop: 'font-size', value: '34px', media: null, targetSelector: '.titulo' },
+      req: { kind: 'style', selector: '.titulo', prop: 'font-size', value: '34px', media: null, targetSelector: '.titulo' },
     })
 
     expect(r.type).toBe('ok')

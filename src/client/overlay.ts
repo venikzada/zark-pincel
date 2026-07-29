@@ -1,7 +1,12 @@
 import { activeMedia, resolveGoverning, type Governing } from './cascade.js'
 import { isStepAdjustable, scaleDeclaredValue, VALUE_NOT_ADJUSTABLE_MESSAGE } from './css-value.js'
+import { PASSO_BASE, deltaDaTecla, estaDigitando } from './keyboard.js'
+import { podeEditarTexto, iniciarEdicao } from './edit-text.js'
 import type { StampedRule } from '../server/stamp.js'
 import type { PatchRequest } from '../server/policy.js'
+
+/** ↑↓ ajustam, esc limpa — a mesma dica curta em qualquer seleção ajustável. */
+const DICA_TECLADO = '<div class="dica">↑ ↓ ajusta · shift ×10 · alt ÷10 · esc limpa</div>'
 
 const CLASSES_INTERNAS = /^zk-/
 
@@ -83,6 +88,20 @@ export function escolherAlvo(el: Element, viewportArea: number, ponto?: { x: num
     atual = filho
   }
   return atual
+}
+
+/**
+ * Lê o carimbo `data-zk-id` como número — é o índice que text.ts usa no
+ * servidor para achar o elemento (mesma ordem de stamp.ts). `null` quando o
+ * atributo não existe ou não é um inteiro válido; quem chama já garantiu
+ * `podeEditarTexto` antes, então isto só protegeria contra um estado
+ * inconsistente, não é um caminho esperado em uso normal.
+ */
+function zkIdDe(el: Element): number | null {
+  const bruto = el.getAttribute('data-zk-id')
+  if (bruto === null) return null
+  const n = Number(bruto)
+  return Number.isInteger(n) ? n : null
 }
 
 /** Seletor estável para o elemento: id > classes do autor > tag. */
@@ -183,6 +202,7 @@ export function montarOverlay(root: ShadowRoot, enviar: (m: unknown) => void): O
               border: 1px solid rgba(246,242,236,.16); min-width: 260px; }
     .painel b { color: #F56F10; }
     .aviso { color: #ffb37a; }
+    .dica { margin-top: 6px; opacity: .6; font-size: 11px; }
     button { background: #F56F10; color: #16130f; border: 0; border-radius: 6px;
              padding: 6px 10px; font: inherit; font-weight: 600; cursor: pointer; }
   `
@@ -203,6 +223,62 @@ export function montarOverlay(root: ShadowRoot, enviar: (m: unknown) => void): O
   // com confirmMultiple:true quando o servidor pede confirmação e (2) para
   // aplicar o feedback visual imediato quando a resposta `ok` chega.
   let ultimoEnvio: PatchEnvelope | null = null
+
+  /** Limpa a seleção — usado pelo `Escape` do teclado. Sem alvo, nada é editável. */
+  const limparSelecao = (): void => {
+    alvo = null
+    govAtual = null
+    mediaAtual = null
+    contorno.style.display = 'none'
+    painel.textContent = 'clique num elemento'
+  }
+
+  /**
+   * Envia um passo de ajuste de font-size sobre o elemento selecionado — o
+   * MESMO cálculo usado pelos botões A+/A- e pelas setas do teclado (nenhum
+   * dos dois duplica esta lógica, os dois só chamam esta função com um
+   * `delta` diferente). Lê `alvo`/`govAtual`/`mediaAtual` do escopo — não
+   * captura um elemento "congelado" no momento da renderização, então
+   * funciona igual seja chamado pelo clique no botão ou pela tecla, a
+   * qualquer momento em que exista seleção. Devolve `true` só quando de fato
+   * enviou um patch — quem chama usa isso para decidir `preventDefault`.
+   */
+  const enviarPasso = (delta: number): boolean => {
+    if (!alvo) return false
+    const elAtual = alvo
+    const valorDeclarado = govAtual?.value ?? null
+
+    // Notação não escalável (var/calc/min/max): nunca inventa uma
+    // transformação — mesma recusa que já impedia os botões de existir.
+    if (valorDeclarado !== null && !isStepAdjustable(valorDeclarado)) return false
+
+    const computedAtual = parseFloat(getComputedStyle(elAtual).fontSize)
+    const desejado = computedAtual + delta
+
+    // O passo é aplicado sobre a NOTAÇÃO do autor (clamp/simples),
+    // preservando a unidade de cada número — nunca sobre o computado. O
+    // fator vem só da razão entre computado desejado e computado atual.
+    let value: string
+    if (valorDeclarado !== null) {
+      const resultado = scaleDeclaredValue(valorDeclarado, desejado / computedAtual)
+      if (!resultado.ok) return false
+      value = resultado.value
+    } else {
+      value = `${Math.round(desejado)}px`
+    }
+
+    const req: PatchRequest = {
+      kind: 'style',
+      selector: govAtual?.selector ?? seletorDe(elAtual),
+      prop: 'font-size',
+      value,
+      media: mediaAtual,
+      targetSelector: govAtual?.selector ?? seletorDe(elAtual),
+    }
+    ultimoEnvio = { type: 'patch', sha, req }
+    enviar(ultimoEnvio)
+    return true
+  }
 
   /**
    * (Re)desenha o painel de seleção normal — usado após clicar num elemento,
@@ -227,7 +303,7 @@ export function montarOverlay(root: ShadowRoot, enviar: (m: unknown) => void): O
 
     const controles = bloqueado
       ? `<div class="aviso" style="margin-top:8px">${VALUE_NOT_ADJUSTABLE_MESSAGE}</div>`
-      : `<div style="margin-top:8px"><button id="menos">A−</button> <button id="mais">A+</button></div>`
+      : `<div style="margin-top:8px"><button id="menos">A−</button> <button id="mais">A+</button></div>${DICA_TECLADO}`
 
     painel.innerHTML = `
       ${mensagem}
@@ -239,43 +315,12 @@ export function montarOverlay(root: ShadowRoot, enviar: (m: unknown) => void): O
 
     // Notação não escalável: nenhum botão foi renderizado — não há o que
     // religar, e nenhum patch pode sair daqui (a única forma de enviar é
-    // pelo clique nesses botões).
+    // pelo clique nesses botões, ou pela tecla — e `enviarPasso` recusa
+    // pelo mesmo motivo).
     if (bloqueado) return
 
-    const passo = (delta: number) => () => {
-      const computedAtual = parseFloat(getComputedStyle(elAtual).fontSize)
-      const desejado = computedAtual + delta
-
-      // O passo é aplicado sobre a NOTAÇÃO do autor (clamp/simples),
-      // preservando a unidade de cada número — nunca sobre o computado.
-      // O fator vem só da razão entre computado desejado e computado atual;
-      // é a mesma matemática de sempre, só que aplicada a texto declarado em
-      // vez de a um valor absoluto em px.
-      let value: string
-      if (valorDeclarado !== null) {
-        const resultado = scaleDeclaredValue(valorDeclarado, desejado / computedAtual)
-        // `bloqueado` já impediu este botão de existir quando a notação não
-        // é escalável — chegar aqui com `ok: false` seria um bug em
-        // `isStepAdjustable`/`scaleDeclaredValue` divergindo entre si, não
-        // um caso de uso real. Aborta em vez de gravar algo não decidido.
-        if (!resultado.ok) return
-        value = resultado.value
-      } else {
-        value = `${Math.round(desejado)}px`
-      }
-
-      const req: PatchRequest = {
-        selector: govAtual?.selector ?? seletorDe(elAtual),
-        prop: 'font-size',
-        value,
-        media: mediaAtual,
-        targetSelector: govAtual?.selector ?? seletorDe(elAtual),
-      }
-      ultimoEnvio = { type: 'patch', sha, req }
-      enviar(ultimoEnvio)
-    }
-    root.getElementById?.('mais')?.addEventListener('click', passo(2))
-    root.getElementById?.('menos')?.addEventListener('click', passo(-2))
+    root.getElementById?.('mais')?.addEventListener('click', () => enviarPasso(PASSO_BASE))
+    root.getElementById?.('menos')?.addEventListener('click', () => enviarPasso(-PASSO_BASE))
   }
 
   const aoMoverMouse = (e: MouseEvent): void => {
@@ -316,6 +361,76 @@ export function montarOverlay(root: ShadowRoot, enviar: (m: unknown) => void): O
   }
   document.addEventListener('click', aoClicar, true)
 
+  /**
+   * Envia a edição de texto confirmada — reaproveita `sha`/`ultimoEnvio` do
+   * mesmo jeito que `enviarPasso` faz para estilo, então a resposta `ok` e o
+   * fluxo de confirmação na tela funcionam igual para as duas famílias de
+   * patch. `zkId` vem do próprio carimbo do elemento; `podeEditarTexto` já
+   * garantiu que ele existe antes de chegar aqui.
+   */
+  const enviarPatchDeTexto = (el: Element, texto: string): void => {
+    const zkId = zkIdDe(el)
+    if (zkId === null) return   // não deveria acontecer: podeEditarTexto exige data-zk-id
+    const req: PatchRequest = { kind: 'text', zkId, texto }
+    ultimoEnvio = { type: 'patch', sha, req }
+    enviar(ultimoEnvio)
+  }
+
+  /**
+   * Duplo-clique entra em edição de texto no lugar, em vez de disparar a
+   * seleção normal — por isso o `stopPropagation`/`preventDefault` aqui, no
+   * mesmo padrão de `aoClicar`. Elemento inelegível (sem carimbo, ou com
+   * filhos elementares) mostra o motivo no painel, sem entrar em edição.
+   */
+  const aoDarDuploClique = (e: MouseEvent): void => {
+    const sob = document.elementFromPoint(e.clientX, e.clientY)
+    if (!sob || host.contains(sob)) return
+    e.preventDefault()
+    e.stopPropagation()
+
+    const el = escolherAlvo(sob, window.innerWidth * window.innerHeight, { x: e.clientX, y: e.clientY })
+    const pode = podeEditarTexto(el)
+    if (!pode.ok) {
+      painel.innerHTML = `<span class="aviso">${pode.motivo}</span>`
+      return
+    }
+
+    alvo = el
+    mediaAtual = activeMedia(rules)
+    govAtual = resolveGoverning(el, 'font-size', rules, mediaAtual)
+    painel.innerHTML = `<div><b>${seletorDe(el)}</b></div><div class="aviso">editando texto — Enter grava, Esc cancela</div>`
+
+    iniciarEdicao(el as HTMLElement, texto => enviarPatchDeTexto(el, texto))
+  }
+  document.addEventListener('dblclick', aoDarDuploClique, true)
+
+  /**
+   * `ArrowUp`/`ArrowDown` ajustam o valor do elemento selecionado — só
+   * quando HÁ seleção (sem `alvo`, nada é capturado: a página continua
+   * rolando normalmente com as setas) e nunca quando o usuário está
+   * digitando (input/textarea/contenteditable — inclui o próprio elemento em
+   * edição de texto). `Escape` limpa a seleção. `preventDefault` só quando
+   * de fato agimos, pelo mesmo motivo: não quebrar o comportamento padrão do
+   * navegador nos demais casos.
+   */
+  const aoTeclado = (e: KeyboardEvent): void => {
+    if (estaDigitando(e.target)) return
+
+    if (e.key === 'Escape') {
+      if (!alvo) return
+      e.preventDefault()
+      limparSelecao()
+      return
+    }
+
+    const delta = deltaDaTecla(e.key, e)
+    if (delta === null) return
+    if (!alvo) return   // sem seleção: não captura nada, a página rola normal
+
+    if (enviarPasso(delta)) e.preventDefault()
+  }
+  document.addEventListener('keydown', aoTeclado)
+
   const handleResponse = (msg: unknown): void => {
     if (!ehRespostaServidor(msg)) return   // mensagem que não reconhecemos: ignora, não quebra a UI
 
@@ -323,11 +438,13 @@ export function montarOverlay(root: ShadowRoot, enviar: (m: unknown) => void): O
       case 'ok': {
         sha = msg.sha   // atualiza o sha da sessão — a próxima edição usa este, não o inicial
 
-        if (ultimoEnvio) {
+        if (ultimoEnvio && ultimoEnvio.req.kind === 'style') {
           // Feedback visual imediato, só para o usuário VER a mudança: estilo
           // inline no elemento do autor. É a ÚNICA exceção a "não sujar o DOM
           // da página" e é removível (basta remover a propriedade inline) —
-          // não é um atributo ou classe permanente.
+          // não é um atributo ou classe permanente. Edição de TEXTO não passa
+          // por aqui: o contenteditable já mostrou a mudança ao vivo, na tela,
+          // antes mesmo do servidor confirmar.
           const { prop, value, targetSelector } = ultimoEnvio.req
           for (const alvoVisivel of document.querySelectorAll(targetSelector)) {
             // querySelectorAll devolve Element genérico; sabemos que são
@@ -386,6 +503,8 @@ export function montarOverlay(root: ShadowRoot, enviar: (m: unknown) => void): O
     // teste, não por um caminho de produção real.
     document.removeEventListener('mousemove', aoMoverMouse)
     document.removeEventListener('click', aoClicar, true)
+    document.removeEventListener('dblclick', aoDarDuploClique, true)
+    document.removeEventListener('keydown', aoTeclado)
   }
 
   return { handleResponse, destroy }

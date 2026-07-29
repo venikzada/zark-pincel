@@ -18,7 +18,7 @@ import { bundleOverlay } from '../src/server/bundle.js'
 import { index } from '../src/server/load.js'
 import { mediaOf } from '../src/server/convention.js'
 import { findChrome, launchHeadlessChrome, type ChromeHandle } from './support/chrome.js'
-import { connectToTab, evaluate, clickAt, type CdpConnection } from './support/cdp.js'
+import { connectToTab, evaluate, clickAt, dblClickAt, pressKey, insertText, type CdpConnection } from './support/cdp.js'
 import { waitFor } from './support/wait-for.js'
 
 const fixture = (n: string) => fileURLToPath(new URL(`./fixtures/${n}`, import.meta.url))
@@ -218,6 +218,100 @@ describe.skipIf(!chromePath)('aceitação em Chrome real (CDP) — painel, sele�
     // ── 5. disco limpo: nada de infraestrutura do overlay vazou pro arquivo ─
     expect(depoisNoDisco).not.toContain('data-zk-id')
     expect(depoisNoDisco).not.toContain('__ZK_RULES')
+  }, 20_000)
+
+  it('teclado: ArrowUp com elemento selecionado muda o arquivo em disco', async () => {
+    // .hero-sub é significativo por CLASSE (não precisa subir a seleção) e
+    // tem font-size em clamp() — mesmo tipo de alvo do teste principal, só
+    // que chegando pela tecla em vez do clique no botão A+.
+    const ponto = await evaluate<{ x: number; y: number } | null>(cdp, RETANGULO_DE('.hero-sub'))
+    expect(ponto, 'não achei .hero-sub na página servida').not.toBeNull()
+    if (!ponto) return
+
+    await clickAt(cdp, ponto.x, ponto.y)
+
+    await waitFor(
+      () => evaluate<boolean>(cdp, `
+        (() => {
+          const host = ${ACHAR_HOST};
+          const painel = host && host.shadowRoot.querySelector('.painel');
+          return !!(painel && painel.textContent.includes('.hero-sub'));
+        })()
+      `),
+      { message: 'o painel nunca mostrou a seleção de .hero-sub depois do clique' },
+    )
+
+    const antesNoDisco = readFileSync(file, 'utf8')
+
+    await pressKey(cdp, 'ArrowUp')
+
+    const depoisNoDisco = await waitFor(
+      () => {
+        const atual = readFileSync(file, 'utf8')
+        return atual !== antesNoDisco ? atual : null
+      },
+      { message: 'o arquivo em disco nunca mudou depois do ArrowUp — a tecla não chegou a gravar nada' },
+    )
+
+    // é uma escrita cirúrgica de estilo: só a linha de font-size mudou, nada
+    // de infraestrutura do overlay vazou pro arquivo
+    expect(depoisNoDisco).not.toBe(antesNoDisco)
+    expect(depoisNoDisco).not.toContain('data-zk-id')
+    expect(depoisNoDisco).not.toContain('__ZK_RULES')
+  }, 20_000)
+
+  it('duplo-clique num <p>, digitar e Enter grava o texto novo no arquivo — sem contenteditable no disco', async () => {
+    // #problema .eyebrow é significativo por CLASSE (não é uma folha inline
+    // dentro de algo maior) e é só texto — exatamente o caso que
+    // podeEditarTexto aceita.
+    const ponto = await evaluate<{ x: number; y: number } | null>(cdp, RETANGULO_DE('#problema .eyebrow'))
+    expect(ponto, 'não achei #problema .eyebrow na página servida').not.toBeNull()
+    if (!ponto) return
+
+    await dblClickAt(cdp, ponto.x, ponto.y)
+
+    await waitFor(
+      () => evaluate<boolean>(cdp, `
+        (() => {
+          const el = document.querySelector('#problema .eyebrow');
+          return !!el && el.getAttribute('contenteditable') === 'plaintext-only';
+        })()
+      `),
+      { message: 'o elemento nunca entrou em modo de edição (contenteditable) depois do duplo-clique' },
+    )
+
+    // seleciona TODO o conteúdo do elemento antes de digitar — sem isso o
+    // texto novo só se somaria ao antigo, em vez de substituí-lo
+    await evaluate(cdp, `
+      (() => {
+        const el = document.querySelector('#problema .eyebrow');
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        const sel = window.getSelection();
+        sel.removeAllRanges();
+        sel.addRange(range);
+      })()
+    `)
+
+    const antesNoDisco = readFileSync(file, 'utf8')
+    expect(antesNoDisco).not.toContain('TEXTO NOVO DO TESTE DE ACEITAÇÃO')
+
+    await insertText(cdp, 'TEXTO NOVO DO TESTE DE ACEITAÇÃO')
+    await pressKey(cdp, 'Enter')
+
+    const depoisNoDisco = await waitFor(
+      () => {
+        const atual = readFileSync(file, 'utf8')
+        return atual.includes('TEXTO NOVO DO TESTE DE ACEITAÇÃO') ? atual : null
+      },
+      { message: 'o arquivo em disco nunca recebeu o texto novo depois do Enter' },
+    )
+
+    expect(depoisNoDisco).toContain('<div class="eyebrow reveal">TEXTO NOVO DO TESTE DE ACEITAÇÃO</div>')
+    // a garantia central desta parte: o contenteditable é só um estado
+    // TEMPORÁRIO de edição — nunca pode vazar pro arquivo em disco
+    expect(depoisNoDisco).not.toContain('contenteditable')
+    expect(depoisNoDisco).not.toContain('data-zk-id')
   }, 20_000)
 })
 

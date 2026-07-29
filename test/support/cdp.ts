@@ -98,3 +98,39 @@ export async function clickAt(cdp: CdpConnection, x: number, y: number): Promise
   await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 })
   await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1 })
 }
+
+/**
+ * Duplo-clique de verdade: o Chrome só sintetiza o evento `dblclick` quando o
+ * SEGUNDO par de mousePressed/mouseReleased chega com `clickCount: 2` — não
+ * são dois `clickAt` soltos (que ficariam clickCount:1 duas vezes).
+ */
+export async function dblClickAt(cdp: CdpConnection, x: number, y: number): Promise<void> {
+  await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, button: 'none' })
+  await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 })
+  await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1 })
+  await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 2 })
+  await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 2 })
+}
+
+// windowsVirtualKeyCode de cada tecla que os testes de aceitação precisam
+// disparar via CDP — sem isso, o Chrome recebe a tecla mas não gera o
+// `KeyboardEvent.key` esperado pelo listener real do overlay.
+const CODIGOS_DE_TECLA: Record<string, number> = { ArrowUp: 38, ArrowDown: 40, Enter: 13, Escape: 27 }
+
+/** Pressiona (down+up) uma tecla de verdade via CDP Input, com modificadores opcionais. */
+export async function pressKey(
+  cdp: CdpConnection,
+  key: keyof typeof CODIGOS_DE_TECLA,
+  opts: { shift?: boolean } = {},
+): Promise<void> {
+  const windowsVirtualKeyCode = CODIGOS_DE_TECLA[key]
+  const modifiers = opts.shift ? 8 : 0   // bit 8 = Shift, na codificação do CDP Input
+  const base = { key, code: key, windowsVirtualKeyCode, nativeVirtualKeyCode: windowsVirtualKeyCode, modifiers }
+  await cdp.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', ...base })
+  await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', ...base })
+}
+
+/** Insere texto no elemento focado (contenteditable ou input) — mesmo caminho que colar/digitar de verdade usaria. */
+export async function insertText(cdp: CdpConnection, texto: string): Promise<void> {
+  await cdp.send('Input.insertText', { text: texto })
+}

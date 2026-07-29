@@ -66,6 +66,29 @@ const clicarEm = (el: Element, coords: { clientX: number; clientY: number } = { 
   el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, composed: true, ...coords }))
 }
 
+/** Dispara um duplo-clique real no elemento indicado. */
+const darDuploCliqueEm = (el: Element, coords: { clientX: number; clientY: number } = { clientX: 0, clientY: 0 }): void => {
+  el.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true, composed: true, ...coords }))
+}
+
+/**
+ * Dispara um `keydown` no `document` (onde o overlay escuta), com `target`
+ * verdadeiro apontando pro elemento informado — `estaDigitando` decide pelo
+ * `e.target`, não pelo nó em que o listener está registrado, então o teste
+ * precisa despachar A PARTIR do elemento (bubbles:true) para o `target` real
+ * ser esse elemento, e não `document`.
+ */
+const teclar = (
+  key: string,
+  opts: { shiftKey?: boolean; altKey?: boolean; alvo?: EventTarget } = {},
+): KeyboardEvent => {
+  const ev = new KeyboardEvent('keydown', {
+    key, shiftKey: !!opts.shiftKey, altKey: !!opts.altKey, bubbles: true, cancelable: true,
+  })
+  ;(opts.alvo ?? document.body).dispatchEvent(ev)
+  return ev
+}
+
 // Cada teste monta sua própria instância em `document`; sem desmontar entre
 // testes, os listeners de 'click'/'mousemove' de instâncias anteriores
 // continuam ativos e um deles chamando e.stopPropagation() (no ramo "clique
@@ -506,5 +529,255 @@ describe('achado 1 — conexão perdida não fica silenciosa', () => {
 
     const texto = root.querySelector('.painel')?.textContent ?? ''
     expect(texto.toLowerCase()).toContain('conexão perdida')
+  })
+})
+
+describe('teclado — ArrowUp/ArrowDown ajustam o valor selecionado', () => {
+  it('ArrowUp com elemento selecionado envia o MESMO patch que o botão A+ enviaria', () => {
+    document.body.innerHTML = `<h1 data-zk-id="1" class="hero-title">Título</h1>`
+    const alvo = document.querySelector<HTMLElement>('.hero-title')!
+    alvo.style.fontSize = '100px'
+
+    definirGlobaisZk(
+      [{ selector: '.hero-title', media: null, props: ['font-size'], values: { 'font-size': 'clamp(2.6rem, 7vw, 5.4rem)' } }],
+      'sha-inicial',
+    )
+    const { socket } = criarSocketFalso()
+    montar({ criarSocket: () => socket })
+
+    document.elementFromPoint = () => alvo
+    clicarEm(document.body)
+
+    const ev = teclar('ArrowUp')
+    expect(socket.send).toHaveBeenCalledTimes(1)
+    const enviado = mensagemEnviada(socket, 0)
+    expect(enviado.req.value).toBe('clamp(2.652rem, 7.14vw, 5.508rem)')
+    // agiu: capturou o evento — não pode deixar a página rolar por engano
+    expect(ev.defaultPrevented).toBe(true)
+  })
+
+  it('ArrowDown reduz (fator < 1) pela mesma lógica', () => {
+    document.body.innerHTML = `<h1 data-zk-id="1" class="hero-title">Título</h1>`
+    const alvo = document.querySelector<HTMLElement>('.hero-title')!
+    alvo.style.fontSize = '100px'
+
+    definirGlobaisZk(
+      [{ selector: '.hero-title', media: null, props: ['font-size'], values: { 'font-size': 'clamp(2.6rem, 7vw, 5.4rem)' } }],
+      'sha-inicial',
+    )
+    const { socket } = criarSocketFalso()
+    montar({ criarSocket: () => socket })
+
+    document.elementFromPoint = () => alvo
+    clicarEm(document.body)
+    teclar('ArrowDown')
+
+    expect(socket.send).toHaveBeenCalledTimes(1)
+    expect(mensagemEnviada(socket, 0).req.value).toBe('clamp(2.548rem, 6.86vw, 5.292rem)')
+  })
+
+  it('Shift + seta dá passo GRANDE — 10x o passo normal', () => {
+    document.body.innerHTML = `<h1 data-zk-id="1" class="hero-title">Título</h1>`
+    const alvo = document.querySelector<HTMLElement>('.hero-title')!
+    alvo.style.fontSize = '100px'
+
+    definirGlobaisZk(
+      [{ selector: '.hero-title', media: null, props: ['font-size'], values: { 'font-size': 'clamp(2.6rem, 7vw, 5.4rem)' } }],
+      'sha-inicial',
+    )
+    const { socket } = criarSocketFalso()
+    montar({ criarSocket: () => socket })
+
+    document.elementFromPoint = () => alvo
+    clicarEm(document.body)
+    teclar('ArrowUp', { shiftKey: true })
+
+    expect(mensagemEnviada(socket, 0).req.value).toBe('clamp(3.12rem, 8.4vw, 6.48rem)')
+  })
+
+  it('Shift + ArrowDown também multiplica o passo, na direção contrária', () => {
+    document.body.innerHTML = `<h1 data-zk-id="1" class="hero-title">Título</h1>`
+    const alvo = document.querySelector<HTMLElement>('.hero-title')!
+    alvo.style.fontSize = '100px'
+
+    definirGlobaisZk(
+      [{ selector: '.hero-title', media: null, props: ['font-size'], values: { 'font-size': 'clamp(2.6rem, 7vw, 5.4rem)' } }],
+      'sha-inicial',
+    )
+    const { socket } = criarSocketFalso()
+    montar({ criarSocket: () => socket })
+
+    document.elementFromPoint = () => alvo
+    clicarEm(document.body)
+    teclar('ArrowDown', { shiftKey: true })
+
+    expect(mensagemEnviada(socket, 0).req.value).toBe('clamp(2.08rem, 5.6vw, 4.32rem)')
+  })
+
+  it('Alt + seta dá passo FINO — 1/10 do passo normal', () => {
+    document.body.innerHTML = `<h1 data-zk-id="1" class="hero-title">Título</h1>`
+    const alvo = document.querySelector<HTMLElement>('.hero-title')!
+    alvo.style.fontSize = '100px'
+
+    definirGlobaisZk(
+      [{ selector: '.hero-title', media: null, props: ['font-size'], values: { 'font-size': 'clamp(2.6rem, 7vw, 5.4rem)' } }],
+      'sha-inicial',
+    )
+    const { socket } = criarSocketFalso()
+    montar({ criarSocket: () => socket })
+
+    document.elementFromPoint = () => alvo
+    clicarEm(document.body)
+    teclar('ArrowUp', { altKey: true })
+
+    expect(mensagemEnviada(socket, 0).req.value).toBe('clamp(2.605rem, 7.014vw, 5.411rem)')
+  })
+
+  it('seta SEM seleção não envia nada e não chama preventDefault (a página tem que rolar normalmente)', () => {
+    document.body.innerHTML = `<h1 data-zk-id="1" id="t">Título</h1>`
+    const { socket } = criarSocketFalso()
+    montar({ criarSocket: () => socket })
+
+    // nenhum clique aconteceu — não há seleção
+    const ev = teclar('ArrowUp')
+
+    expect(socket.send).not.toHaveBeenCalled()
+    expect(ev.defaultPrevented).toBe(false)
+  })
+
+  it('seta enquanto o elemento selecionado está em edição de texto (contenteditable ativo) não envia nada', () => {
+    document.body.innerHTML = `<p data-zk-id="1" id="t">um texto qualquer</p>`
+    const alvo = document.getElementById('t')!
+    const { socket } = criarSocketFalso()
+    montar({ criarSocket: () => socket })
+
+    // seleciona normalmente...
+    document.elementFromPoint = () => alvo
+    clicarEm(document.body)
+    // ...depois entra em edição de texto (duplo-clique liga contenteditable no MESMO elemento)
+    darDuploCliqueEm(document.body)
+
+    expect(alvo.getAttribute('contenteditable')).toBe('plaintext-only')
+
+    // a tecla chega com o alvo REAL sendo o próprio elemento em edição —
+    // exatamente o cenário que `estaDigitando` existe para reconhecer
+    const ev = teclar('ArrowUp', { alvo })
+
+    expect(socket.send).not.toHaveBeenCalled()
+    expect(ev.defaultPrevented).toBe(false)
+
+    alvo.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+  })
+
+  it('Escape limpa a seleção — depois dele, a mesma seta não envia mais nada', () => {
+    document.body.innerHTML = `<h1 data-zk-id="1" class="hero-title">Título</h1>`
+    const alvo = document.querySelector<HTMLElement>('.hero-title')!
+    alvo.style.fontSize = '100px'
+
+    definirGlobaisZk(
+      [{ selector: '.hero-title', media: null, props: ['font-size'], values: { 'font-size': 'clamp(2.6rem, 7vw, 5.4rem)' } }],
+      'sha-inicial',
+    )
+    const { socket } = criarSocketFalso()
+    const { root } = montar({ criarSocket: () => socket })
+
+    document.elementFromPoint = () => alvo
+    clicarEm(document.body)
+    expect(root.querySelector('.painel')?.textContent).toContain('.hero-title')
+
+    const evEsc = teclar('Escape')
+    expect(evEsc.defaultPrevented).toBe(true)
+    expect(root.querySelector('.painel')?.textContent).toContain('clique num elemento')
+
+    const evSeta = teclar('ArrowUp')
+    expect(socket.send).not.toHaveBeenCalled()
+    expect(evSeta.defaultPrevented).toBe(false)
+  })
+
+  it('Escape sem seleção nenhuma não faz nada (não estoura, não previne)', () => {
+    document.body.innerHTML = ``
+    const { socket } = criarSocketFalso()
+    montar({ criarSocket: () => socket })
+
+    const ev = teclar('Escape')
+    expect(ev.defaultPrevented).toBe(false)
+    expect(socket.send).not.toHaveBeenCalled()
+  })
+})
+
+describe('duplo-clique — edição de texto no lugar', () => {
+  it('duplo-clique num <p> carimbado entra em edição, e Enter grava um patch de texto', () => {
+    document.body.innerHTML = `<p data-zk-id="1" id="t">texto original</p>`
+    const alvo = document.getElementById('t')!
+    const { socket } = criarSocketFalso()
+    montar({ criarSocket: () => socket })
+
+    document.elementFromPoint = () => alvo
+    darDuploCliqueEm(document.body)
+
+    expect(alvo.getAttribute('contenteditable')).toBe('plaintext-only')
+
+    alvo.textContent = 'texto editado'
+    alvo.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+
+    expect(alvo.hasAttribute('contenteditable')).toBe(false)
+    expect(socket.send).toHaveBeenCalledTimes(1)
+    const enviado = mensagemEnviada(socket, 0) as unknown as { req: { kind: string; zkId: number; texto: string } }
+    expect(enviado.req).toEqual({ kind: 'text', zkId: 1, texto: 'texto editado' })
+  })
+
+  it('duplo-clique num elemento com filho elementar mostra o motivo no painel e NÃO entra em edição', () => {
+    document.body.innerHTML = `<p data-zk-id="1" id="t">oi <b data-zk-id="2">forte</b></p>`
+    const alvo = document.getElementById('t')!
+    const { socket } = criarSocketFalso()
+    const { root } = montar({ criarSocket: () => socket })
+
+    document.elementFromPoint = () => alvo
+    darDuploCliqueEm(document.body)
+
+    expect(alvo.hasAttribute('contenteditable')).toBe(false)
+    expect(socket.send).not.toHaveBeenCalled()
+    const texto = root.querySelector('.painel')?.textContent ?? ''
+    expect(texto).toMatch(/estrutura|filhos/i)
+  })
+
+  it('duplo-clique não dispara a seleção normal (botões A+/A- não aparecem — o painel mostra o modo de edição)', () => {
+    document.body.innerHTML = `<p data-zk-id="1" id="t">texto</p>`
+    const alvo = document.getElementById('t')!
+    const { socket } = criarSocketFalso()
+    const { root } = montar({ criarSocket: () => socket })
+
+    document.elementFromPoint = () => alvo
+    darDuploCliqueEm(document.body)
+
+    expect(root.getElementById('mais')).toBeNull()
+    expect(root.getElementById('menos')).toBeNull()
+
+    alvo.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+  })
+
+  // e se tiver mais de um <p> na página? — o duplo-clique no do MEIO edita só ele
+  it('três <p> irmãos: duplo-clique no do meio edita só ele', () => {
+    document.body.innerHTML = `
+      <p data-zk-id="1" id="p1">primeiro</p>
+      <p data-zk-id="2" id="p2">meio</p>
+      <p data-zk-id="3" id="p3">último</p>`
+    const meio = document.getElementById('p2')!
+    const { socket } = criarSocketFalso()
+    montar({ criarSocket: () => socket })
+
+    document.elementFromPoint = () => meio
+    darDuploCliqueEm(document.body)
+
+    expect(meio.getAttribute('contenteditable')).toBe('plaintext-only')
+    expect(document.getElementById('p1')!.hasAttribute('contenteditable')).toBe(false)
+    expect(document.getElementById('p3')!.hasAttribute('contenteditable')).toBe(false)
+
+    meio.textContent = 'MEIO NOVO'
+    meio.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+
+    expect(socket.send).toHaveBeenCalledTimes(1)
+    const enviado = mensagemEnviada(socket, 0) as unknown as { req: { kind: string; zkId: number; texto: string } }
+    expect(enviado.req).toEqual({ kind: 'text', zkId: 2, texto: 'MEIO NOVO' })
   })
 })

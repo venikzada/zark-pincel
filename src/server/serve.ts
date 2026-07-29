@@ -33,17 +33,32 @@ interface ClientMsg {
  * só acontecem depois de já termos confirmado via `typeof` que o valor é
  * um objeto, então o cast não esconde nenhuma verificação pulada.
  */
+/**
+ * `req` é uma união discriminada por `kind` desde o M2 (estilo ou texto) —
+ * a validação também discrimina por `kind`, em vez de checar um conjunto fixo
+ * de campos que só fazia sentido pra estilo.
+ */
+function ehPatchRequest(v: unknown): v is PatchRequest {
+  if (typeof v !== 'object' || v === null) return false
+  const req = v as Record<string, unknown>
+  if (req.kind === 'style') {
+    return typeof req.selector === 'string'
+      && typeof req.prop === 'string'
+      && typeof req.value === 'string'
+      && typeof req.targetSelector === 'string'
+      && (req.media === null || typeof req.media === 'string')
+  }
+  if (req.kind === 'text') {
+    return typeof req.zkId === 'number' && typeof req.texto === 'string'
+  }
+  return false
+}
+
 function ehPatch(v: unknown): v is ClientMsg {
   if (typeof v !== 'object' || v === null) return false
   const m = v as Record<string, unknown>
   if (m.type !== 'patch' || typeof m.sha !== 'string') return false
-  if (typeof m.req !== 'object' || m.req === null) return false
-  const req = m.req as Record<string, unknown>
-  return typeof req.selector === 'string'
-    && typeof req.prop === 'string'
-    && typeof req.value === 'string'
-    && typeof req.targetSelector === 'string'
-    && (req.media === null || typeof req.media === 'string')
+  return ehPatchRequest(m.req)
 }
 
 export async function serve(opts: ServeOptions): Promise<PincelServer> {
@@ -95,8 +110,12 @@ export async function serve(opts: ServeOptions): Promise<PincelServer> {
         const d = decide(ctx, msg.req)
 
         if (d.targets > 1 && !msg.confirmMultiple) {
+          // Só pedido de ESTILO chega com targets > 1 (texto sempre é 1,
+          // decidido em policy.ts) — mas o tipo de msg.req continua sendo a
+          // união inteira aqui, então o campo só existe na variante 'style'.
+          const seletorDoAlvo = msg.req.kind === 'style' ? msg.req.targetSelector : ''
           ws.send(JSON.stringify({
-            type: 'confirm', targets: d.targets, selector: msg.req.targetSelector, level: d.level,
+            type: 'confirm', targets: d.targets, selector: seletorDoAlvo, level: d.level,
           }))
           return
         }
@@ -111,8 +130,10 @@ export async function serve(opts: ServeOptions): Promise<PincelServer> {
         let avisoGit: string | undefined
         if (usarGit) {
           try {
-            const alvo = msg.req.media ? `${msg.req.selector} @${msg.req.media}` : msg.req.selector
-            commitEdit(dir, basename(opts.file), `pincel: ${alvo} ${msg.req.prop}`)
+            const mensagemCommit = msg.req.kind === 'text'
+              ? `pincel: texto #${msg.req.zkId}`
+              : `pincel: ${msg.req.media ? `${msg.req.selector} @${msg.req.media}` : msg.req.selector} ${msg.req.prop}`
+            commitEdit(dir, basename(opts.file), mensagemCommit)
           } catch (e) {
             avisoGit = `edição salva, mas o commit do git falhou: ${e instanceof Error ? e.message : String(e)}`
           }

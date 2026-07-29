@@ -160,4 +160,17 @@ export class Editor {
     this.edits++
     return { placedAfter: ancora ? ancora.px : 'início' }
   }
+
+  /**
+   * Sobrescreve um intervalo bruto do arquivo. Usado por operações de HTML
+   * (ex.: texto de elemento, em text.ts) — diferente das outras operações
+   * desta classe, que sempre trabalham em cima de nós do postcss.
+   * `MagicString.overwrite` lança quando início === fim (intervalo vazio);
+   * esse é o caso do elemento sem conteúdo, então usamos `appendLeft` ali.
+   */
+  overwriteRange(inicio: number, fim: number, texto: string): void {
+    if (inicio === fim) this.ms.appendLeft(inicio, texto)
+    else this.ms.overwrite(inicio, fim, texto)
+    this.edits++
+  }
 }
