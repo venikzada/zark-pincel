@@ -1,5 +1,7 @@
 import { describe, it, expect } from 'vitest'
-import { scaleDeclaredValue, isStepAdjustable, VALUE_NOT_ADJUSTABLE_MESSAGE } from '../../src/client/css-value.js'
+import {
+  scaleDeclaredValue, isStepAdjustable, stepDeclaredValue, VALUE_NOT_ADJUSTABLE_MESSAGE,
+} from '../../src/client/css-value.js'
 
 describe('scaleDeclaredValue — clamp() escala os três argumentos preservando unidade', () => {
   it('clamp(2.6rem, 7vw, 5.4rem) escalado por 2x continua clamp válido com as três unidades', () => {
@@ -100,5 +102,58 @@ describe('isStepAdjustable', () => {
   it('false para calc()/var()', () => {
     expect(isStepAdjustable('var(--x)')).toBe(false)
     expect(isStepAdjustable('calc(1rem + 2px)')).toBe(false)
+  })
+})
+
+describe('stepDeclaredValue — passo ADITIVO respeita a unidade do autor (painel de tipografia/espaçamento)', () => {
+  it('rem soma em rem, não vira px', () => {
+    expect(stepDeclaredValue('2rem', 0.5)).toEqual({ ok: true, value: '2.5rem' })
+  })
+
+  it('px soma em px', () => {
+    expect(stepDeclaredValue('16px', 4)).toEqual({ ok: true, value: '20px' })
+  })
+
+  it('em soma em em (letter-spacing)', () => {
+    expect(stepDeclaredValue('0.02em', 0.005)).toEqual({ ok: true, value: '0.025em' })
+  })
+
+  it('% soma em %', () => {
+    expect(stepDeclaredValue('80%', 10)).toEqual({ ok: true, value: '90%' })
+  })
+
+  it('valor sem unidade (line-height, opacity) soma sem inventar unidade', () => {
+    expect(stepDeclaredValue('1.4', 0.05)).toEqual({ ok: true, value: '1.45' })
+    expect(stepDeclaredValue('0.8', 0.05)).toEqual({ ok: true, value: '0.85' })
+  })
+
+  it('passo negativo subtrai (botão "−")', () => {
+    expect(stepDeclaredValue('20px', -4)).toEqual({ ok: true, value: '16px' })
+  })
+
+  it('não produz zero à direita nem cauda de ponto flutuante', () => {
+    const r = stepDeclaredValue('1.4', 0.1)
+    expect(r).toEqual({ ok: true, value: '1.5' })
+  })
+
+  it('clamp() é bloqueado — um passo aditivo sobre os três argumentos não tem leitura óbvia', () => {
+    const r = stepDeclaredValue('clamp(2.6rem, 7vw, 5.4rem)', 0.1)
+    expect(r.ok).toBe(false)
+    if (!r.ok) expect(r.message).toBe(VALUE_NOT_ADJUSTABLE_MESSAGE)
+  })
+
+  it('calc()/var()/min()/max() ficam bloqueados, igual ao passo multiplicativo', () => {
+    for (const v of ['var(--x)', 'calc(1rem + 2px)', 'min(4vw, 2rem)', 'max(4vw, 2rem)']) {
+      const r = stepDeclaredValue(v, 1)
+      expect(r.ok, v).toBe(false)
+    }
+  })
+
+  it('FALSIFICABILIDADE: se o passo aditivo escalasse por FATOR em vez de somar, 2rem+0.5 daria 2rem (fator 1 não muda nada) — a asserção acima já provaria isso; aqui garantimos que dois passos SEGUIDOS acumulam corretamente', () => {
+    const r1 = stepDeclaredValue('2rem', 0.5)
+    expect(r1.ok).toBe(true)
+    if (!r1.ok) return
+    const r2 = stepDeclaredValue(r1.value, 0.5)
+    expect(r2).toEqual({ ok: true, value: '3rem' })
   })
 })

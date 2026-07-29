@@ -44,6 +44,29 @@ const RETANGULO_DE = (seletor: string): string => `
 // depende de posição, id ou classe (bootstrap.ts não dá nome nenhum a ele).
 const ACHAR_HOST = `[...document.querySelectorAll('body *')].find(el => el.shadowRoot)`
 
+/** Ponto (x, y) de um elemento DENTRO do shadow root do overlay, por um seletor CSS resolvido lá dentro. */
+const RETANGULO_NO_SHADOW = (seletor: string): string => `
+  (() => {
+    const host = ${ACHAR_HOST};
+    const el = host && host.shadowRoot.querySelector(${JSON.stringify(seletor)});
+    if (!el) return null;
+    const r = el.getBoundingClientRect();
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+  })()
+`
+
+/** Acha, dentro do shadow root, o <summary> cujo texto é exatamente `titulo`, e devolve seu ponto central. */
+const RETANGULO_DO_SUMMARY = (titulo: string): string => `
+  (() => {
+    const host = ${ACHAR_HOST};
+    const summaries = host ? [...host.shadowRoot.querySelectorAll('summary')] : [];
+    const el = summaries.find(s => s.textContent === ${JSON.stringify(titulo)});
+    if (!el) return null;
+    const r = el.getBoundingClientRect();
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+  })()
+`
+
 describe.skipIf(!chromePath)('aceitação em Chrome real (CDP) — painel, seleção e escrita', () => {
   let dir: string
   let file: string
@@ -596,6 +619,69 @@ describe.skipIf(!chromePath)('aceitação em Chrome real (CDP) — painel, sele�
 
     // CSS/HTML continuam reparseáveis — index() já roda postcss.parse por
     // dentro; se algo tivesse ficado malformado, esta linha já teria lançado.
+    index(depoisNoDisco)
+  }, 20_000)
+
+  it('M2 — grupo de Cor: clicar na amostra --lava grava var(--lava) no disco, NUNCA o hex', async () => {
+    // #diferencial .section-title: título de texto, plural (a landing tem 4
+    // .section-title) — mas aqui não importa a regra ORIGINAL de font-size,
+    // só o grupo de Cor, que é ortogonal a ela.
+    await scrollIntoViewAndSettle(cdp, '#diferencial .section-title')
+
+    const ponto = await evaluate<{ x: number; y: number } | null>(cdp, RETANGULO_DE('#diferencial .section-title'))
+    expect(ponto, 'não achei #diferencial .section-title na página servida').not.toBeNull()
+    if (!ponto) return
+
+    await clickAt(cdp, ponto.x, ponto.y)
+
+    await waitFor(
+      () => evaluate<boolean>(cdp, `
+        (() => {
+          const host = ${ACHAR_HOST};
+          const painel = host && host.shadowRoot.querySelector('.painel');
+          return !!(painel && painel.textContent.includes('.section-title'));
+        })()
+      `),
+      { message: 'o painel nunca mostrou a seleção de .section-title' },
+    )
+
+    // o grupo Cor começa FECHADO (ergonomia: só Tipografia/Espaçamento abrem
+    // sozinhos, conforme o tipo do elemento) — clica no <summary> pra abrir
+    const pontoSummaryCor = await evaluate<{ x: number; y: number } | null>(cdp, RETANGULO_DO_SUMMARY('Cor'))
+    expect(pontoSummaryCor, 'não achei o <summary> do grupo Cor no shadow root').not.toBeNull()
+    if (!pontoSummaryCor) return
+    await clickAt(cdp, pontoSummaryCor.x, pontoSummaryCor.y)
+
+    await waitFor(
+      () => evaluate<boolean>(cdp, `!!(${RETANGULO_NO_SHADOW('[data-var="--lava"]')})`),
+      { message: 'a amostra --lava nunca apareceu depois de abrir o grupo Cor' },
+    )
+
+    const pontoAmostraLava = await evaluate<{ x: number; y: number } | null>(cdp, RETANGULO_NO_SHADOW('[data-var="--lava"]'))
+    expect(pontoAmostraLava, 'não achei a amostra data-var="--lava" no shadow root').not.toBeNull()
+    if (!pontoAmostraLava) return
+
+    const antesNoDisco = readFileSync(file, 'utf8')
+    const antesNoPainel = await painelTexto()
+
+    await clickAt(cdp, pontoAmostraLava.x, pontoAmostraLava.y)
+
+    const depoisNoDisco = await esperarGravacaoConfirmada(
+      antesNoDisco, antesNoPainel, 'o arquivo em disco nunca mudou depois de clicar na amostra --lava',
+    )
+
+    // a garantia central do grupo de Cor: o arquivo grava var(--lava), o
+    // hex resolvido (#F56F10) NUNCA aparece como valor de "color" — é
+    // exatamente o erro que este produto existe para evitar (o VisBug
+    // converte tudo para hsl()/hex e apaga o design system do cliente).
+    expect(depoisNoDisco).toMatch(/color:\s*var\(--lava\)/)
+    expect(depoisNoDisco).not.toMatch(/color:\s*#F56F10/i)
+
+    // disco continua limpo — nada de infraestrutura do overlay vazou
+    expect(depoisNoDisco).not.toContain('data-zk-id')
+    expect(depoisNoDisco).not.toContain('__ZK_RULES')
+
+    // CSS reparseia limpo
     index(depoisNoDisco)
   }, 20_000)
 })

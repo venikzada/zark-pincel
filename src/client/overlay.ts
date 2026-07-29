@@ -2,6 +2,8 @@ import { activeMedia, resolveGoverning, specificityOf, applyWrittenValue, type G
 import { isStepAdjustable, scaleDeclaredValue, VALUE_NOT_ADJUSTABLE_MESSAGE } from './css-value.js'
 import { PASSO_BASE, deltaDaTecla, estaDigitando } from './keyboard.js'
 import { podeEditarTexto, iniciarEdicao } from './edit-text.js'
+import { montarPainel } from './panel/index.js'
+import { reposicionarPainel, limparPosicaoPainel } from './panel/layout.js'
 import type { StampedRule } from '../server/stamp.js'
 import type { PatchRequest } from '../server/policy.js'
 
@@ -248,6 +250,29 @@ export function montarOverlay(root: ShadowRoot, enviar: (m: unknown) => void): O
     .botao-primario { background: #F56F10; color: #16130f; }
     .botao-secundario { background: transparent; color: #F56F10; border: 1px solid #F56F10; }
     .botao-neutro { background: transparent; color: #a39c91; border: 1px solid rgba(246,242,236,.16); }
+
+    /* barra de ferramentas (M2): grupos colapsáveis — <details> nativo, sem
+       JS de abrir/fechar. Compacta por padrão mesmo com muito mais controle
+       que o painel do M1; o reposicionamento (layout.ts) garante que, aberta
+       ou não, ela nunca cobre o elemento selecionado. */
+    .zk-barra { margin-top: 10px; max-height: 46vh; overflow-y: auto; }
+    .zk-grupo { border-top: 1px solid rgba(246,242,236,.12); padding: 6px 0; }
+    .zk-grupo summary { cursor: pointer; font-weight: 600; color: #F56F10; font-size: 11px;
+                         text-transform: uppercase; letter-spacing: .06em; }
+    .zk-controle { display: flex; align-items: center; gap: 6px; margin-top: 6px; }
+    .zk-rotulo { flex: 0 0 auto; min-width: 84px; color: #a39c91; }
+    .zk-valor { flex: 1 1 auto; font-size: 11px; opacity: .8; }
+    .zk-controle button { padding: 2px 8px; }
+    .zk-select { background: #16130f; color: #f6f2ec; border: 1px solid rgba(246,242,236,.16);
+                 border-radius: 4px; font: inherit; }
+    .zk-aviso-controle { font-size: 11px; }
+    .zk-controle-cor { align-items: flex-start; }
+    .zk-pega-cor { display: flex; flex-direction: column; gap: 4px; }
+    .zk-amostras { display: flex; flex-wrap: wrap; gap: 4px; }
+    .zk-amostra { width: 20px; height: 20px; border-radius: 4px; padding: 0;
+                  border: 1px solid rgba(246,242,236,.24); }
+    .zk-amostra-selecionada { outline: 2px solid #F56F10; outline-offset: 1px; }
+    .zk-escape-cor { width: 28px; height: 22px; padding: 0; border: 0; background: none; cursor: pointer; }
   `
   const contorno = document.createElement('div')
   contorno.className = 'contorno'
@@ -326,6 +351,7 @@ export function montarOverlay(root: ShadowRoot, enviar: (m: unknown) => void): O
     limparDestaques()
     contorno.style.display = 'none'
     painel.textContent = 'clique num elemento'
+    limparPosicaoPainel(painel)   // volta ao canto padrão fixo do CSS
   }
 
   /**
@@ -415,10 +441,36 @@ export function montarOverlay(root: ShadowRoot, enviar: (m: unknown) => void): O
       <div>${mediaAtual ? `● ${mediaAtual}` : '● desktop (regra base)'}</div>
       ${controles}`
 
-    // Notação não escalável: nenhum botão foi renderizado — não há o que
-    // religar, e nenhum patch pode sair daqui (a única forma de enviar é
-    // pelo clique nesses botões, ou pela tecla — e `enviarPasso` recusa
-    // pelo mesmo motivo).
+    // Barra de ferramentas nova (cor, resto da tipografia, espaçamento) —
+    // reconstruída do zero a cada render (o `innerHTML` de cima já limpou o
+    // que existia antes). Só entra se houver um zkId válido: sem ele não há
+    // onde gravar nenhum patch destes grupos, mesma exigência de sempre.
+    // Independente do font-size estar `bloqueado` — as outras propriedades
+    // são ajustáveis à parte.
+    const zkIdParaPainel = zkIdDe(elAtual)
+    if (zkIdParaPainel !== null) {
+      painel.appendChild(montarPainel(root, {
+        el: elAtual,
+        rules,
+        mediaAtual,
+        zkId: zkIdParaPainel,
+        seletorPadrao: seletorDe(elAtual),
+        enviar: req => {
+          ultimoEnvio = { type: 'patch', sha, req }
+          enviar(ultimoEnvio)
+        },
+      }))
+    }
+
+    // O painel cresceu bastante (grupos de cor/tipografia/espaçamento) —
+    // reposiciona pra nunca cobrir o elemento que está sendo editado.
+    reposicionarPainel(painel, elAtual.getBoundingClientRect())
+
+    // Notação não escalável: nenhum botão A+/A- foi renderizado — não há o
+    // que religar, e nenhum patch de font-size pode sair daqui (a única
+    // forma de enviar é pelo clique nesses botões, ou pela tecla — e
+    // `enviarPasso` recusa pelo mesmo motivo). Os outros grupos continuam
+    // funcionando normalmente (já anexados acima).
     if (bloqueado) return
 
     root.getElementById?.('mais')?.addEventListener('click', () => enviarPasso(PASSO_BASE))
@@ -509,6 +561,7 @@ export function montarOverlay(root: ShadowRoot, enviar: (m: unknown) => void): O
     mediaAtual = activeMedia(rules)
     govAtual = resolveGoverning(el, 'font-size', rules, mediaAtual)
     painel.innerHTML = `<div><b>${seletorDe(el)}</b></div><div class="aviso">editando texto — Enter grava, Esc cancela</div>`
+    reposicionarPainel(painel, el.getBoundingClientRect())
 
     iniciarEdicao(el as HTMLElement, texto => enviarPatchDeTexto(el, texto))
   }
@@ -669,6 +722,7 @@ export function montarOverlay(root: ShadowRoot, enviar: (m: unknown) => void): O
         root.getElementById?.('mudar-todos')?.addEventListener('click', responderMudarTodos)
         root.getElementById?.('so-este')?.addEventListener('click', responderSoEste)
         root.getElementById?.('cancelar')?.addEventListener('click', responderCancelar)
+        if (alvo) reposicionarPainel(painel, alvo.getBoundingClientRect())
         break
       }
 

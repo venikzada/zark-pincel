@@ -103,3 +103,27 @@ export function scaleDeclaredValue(declared: string, fator: number): ScaleResult
 export function isStepAdjustable(declared: string): boolean {
   return scaleDeclaredValue(declared, 1).ok
 }
+
+/**
+ * Passo ADITIVO sobre a notação do autor — usado pelos controles de
+ * tipografia/espaçamento do painel (M2): `margin-top`, `padding`, `gap`,
+ * `line-height`, `letter-spacing`, `opacity`, `border-radius`. Diferente de
+ * `scaleDeclaredValue` (que MULTIPLICA por um fator, o caso do font-size
+ * histórico), este soma um incremento fixo na MESMA unidade do valor
+ * declarado — 2rem com passo 0.5 vira 2.5rem, nunca 2.5px. `clamp()` não
+ * entra aqui: um passo aditivo sobre os três argumentos de um clamp não tem
+ * leitura óbvia (a intenção do autor com o clamp é a FORMA da curva, não um
+ * deslocamento uniforme) — fica bloqueado, mesma mensagem de sempre.
+ */
+export function stepDeclaredValue(declared: string, passo: number): ScaleResult {
+  const texto = declared.trim()
+
+  if (RE_CLAMP.test(texto) || RE_UNSUPPORTED.test(texto)) {
+    return { ok: false, message: VALUE_NOT_ADJUSTABLE_MESSAGE }
+  }
+
+  const dim = parseDimension(texto)
+  if (!dim) return { ok: false, message: VALUE_NOT_ADJUSTABLE_MESSAGE }
+
+  return { ok: true, value: formatDimension({ num: dim.num + passo, unit: dim.unit }, 1) }
+}

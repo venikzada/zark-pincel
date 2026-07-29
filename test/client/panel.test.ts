@@ -1,0 +1,276 @@
+// @vitest-environment happy-dom
+import { describe, it, expect, beforeEach } from 'vitest'
+import { montarPainel, TIPOGRAFIA, ESPACAMENTO, type ContextoDoPainel } from '../../src/client/panel/index.js'
+import type { StampedRule } from '../../src/server/stamp.js'
+import type { PatchRequest } from '../../src/server/policy.js'
+
+/** Monta um ContextoDoPainel de teste, com um `enviar` que acumula os pedidos. */
+function montarContexto(el: Element, rules: StampedRule[], overrides: Partial<ContextoDoPainel> = {}): {
+  ctx: ContextoDoPainel
+  enviados: PatchRequest[]
+} {
+  const enviados: PatchRequest[] = []
+  const ctx: ContextoDoPainel = {
+    el, rules, mediaAtual: null, zkId: 0, seletorPadrao: '.alvo',
+    enviar: r => enviados.push(r),
+    ...overrides,
+  }
+  return { ctx, enviados }
+}
+
+beforeEach(() => {
+  document.body.innerHTML = ''
+  for (const nome of ['--lava', '--bg']) document.documentElement.style.removeProperty(nome)
+})
+
+describe('TIPOGRAFIA/ESPACAMENTO — dados, não cadeia de if', () => {
+  it('TIPOGRAFIA tem os seis controles do plano, na ordem esperada', () => {
+    expect(TIPOGRAFIA.map(c => c.prop)).toEqual([
+      'font-size', 'font-weight', 'line-height', 'letter-spacing', 'text-align', 'text-transform',
+    ])
+  })
+  it('ESPACAMENTO tem os seis controles do plano', () => {
+    expect(ESPACAMENTO.map(c => c.prop)).toEqual([
+      'margin-top', 'margin-bottom', 'padding', 'gap', 'opacity', 'border-radius',
+    ])
+  })
+})
+
+describe('cada controle emite o PatchRequest com a prop certa (cobre o caso plural)', () => {
+  it('margin-top: clicar em "+" emite prop margin-top, não outra propriedade', () => {
+    document.body.innerHTML = `<div class="alvo" id="d">x</div>`
+    const el = document.getElementById('d')!
+    el.style.marginTop = '10px'
+    const rules: StampedRule[] = [{ selector: '.alvo', media: null, props: ['margin-top'], values: { 'margin-top': '10px' } }]
+    const { ctx, enviados } = montarContexto(el, rules)
+
+    const root = document.createElement('div').attachShadow({ mode: 'open' })
+    const barra = montarPainel(root, ctx)
+    root.append(barra)
+
+    const linha = root.querySelector('[data-prop="margin-top"]')!
+    ;(linha.querySelector('.zk-mais') as HTMLElement).click()
+
+    expect(enviados).toHaveLength(1)
+    expect(enviados[0]).toMatchObject({ kind: 'style', prop: 'margin-top', value: '14px' })
+  })
+
+  it('gap: clicar em "+" emite prop gap — não confunde com margin-top (o defeito típico é um controle que só funciona pra UMA propriedade)', () => {
+    document.body.innerHTML = `<div class="alvo" id="d">x</div>`
+    const el = document.getElementById('d')!
+    const rules: StampedRule[] = [{ selector: '.alvo', media: null, props: ['gap'], values: { gap: '8px' } }]
+    const { ctx, enviados } = montarContexto(el, rules)
+
+    const root = document.createElement('div').attachShadow({ mode: 'open' })
+    root.append(montarPainel(root, ctx))
+
+    ;(root.querySelector('[data-prop="gap"] .zk-mais') as HTMLElement).click()
+
+    expect(enviados).toHaveLength(1)
+    expect(enviados[0]).toMatchObject({ prop: 'gap', value: '12px' })
+  })
+
+  it('opacity: passo sem unidade — não pode virar "0.55px" nem nada parecido', () => {
+    document.body.innerHTML = `<div class="alvo" id="d">x</div>`
+    const el = document.getElementById('d')!
+    const rules: StampedRule[] = [{ selector: '.alvo', media: null, props: ['opacity'], values: { opacity: '0.5' } }]
+    const { ctx, enviados } = montarContexto(el, rules)
+
+    const root = document.createElement('div').attachShadow({ mode: 'open' })
+    root.append(montarPainel(root, ctx))
+    ;(root.querySelector('[data-prop="opacity"] .zk-mais') as HTMLElement).click()
+
+    expect(enviados[0]).toMatchObject({ prop: 'opacity', value: '0.55' })
+  })
+
+  it('line-height: passo de 0.05', () => {
+    document.body.innerHTML = `<p class="alvo" id="p">x</p>`
+    const el = document.getElementById('p')!
+    const rules: StampedRule[] = [{ selector: '.alvo', media: null, props: ['line-height'], values: { 'line-height': '1.4' } }]
+    const { ctx, enviados } = montarContexto(el, rules)
+
+    const root = document.createElement('div').attachShadow({ mode: 'open' })
+    root.append(montarPainel(root, ctx))
+    ;(root.querySelector('[data-prop="line-height"] .zk-mais') as HTMLElement).click()
+
+    expect(enviados[0]).toMatchObject({ prop: 'line-height', value: '1.45' })
+  })
+
+  it('letter-spacing: passo em em, mesmo controle não some a unidade', () => {
+    document.body.innerHTML = `<p class="alvo" id="p">x</p>`
+    const el = document.getElementById('p')!
+    const rules: StampedRule[] = [{ selector: '.alvo', media: null, props: ['letter-spacing'], values: { 'letter-spacing': '0.02em' } }]
+    const { ctx, enviados } = montarContexto(el, rules)
+
+    const root = document.createElement('div').attachShadow({ mode: 'open' })
+    root.append(montarPainel(root, ctx))
+    ;(root.querySelector('[data-prop="letter-spacing"] .zk-mais') as HTMLElement).click()
+
+    expect(enviados[0]).toMatchObject({ prop: 'letter-spacing', value: '0.025em' })
+  })
+
+  it('font-weight: controle de opções emite o valor escolhido, prop font-weight', () => {
+    document.body.innerHTML = `<p class="alvo" id="p">x</p>`
+    const el = document.getElementById('p')!
+    const rules: StampedRule[] = [{ selector: '.alvo', media: null, props: ['font-weight'], values: { 'font-weight': '400' } }]
+    const { ctx, enviados } = montarContexto(el, rules)
+
+    const root = document.createElement('div').attachShadow({ mode: 'open' })
+    root.append(montarPainel(root, ctx))
+    const select = root.querySelector('[data-prop="font-weight"] select') as HTMLSelectElement
+    select.value = '700'
+    select.dispatchEvent(new Event('change'))
+
+    expect(enviados).toHaveLength(1)
+    expect(enviados[0]).toMatchObject({ prop: 'font-weight', value: '700' })
+  })
+
+  it('text-align: controle de opções — não confunde com text-transform (mesma família "opcoes")', () => {
+    document.body.innerHTML = `<p class="alvo" id="p">x</p>`
+    const el = document.getElementById('p')!
+    const rules: StampedRule[] = [{ selector: '.alvo', media: null, props: ['text-align'], values: { 'text-align': 'left' } }]
+    const { ctx, enviados } = montarContexto(el, rules)
+
+    const root = document.createElement('div').attachShadow({ mode: 'open' })
+    root.append(montarPainel(root, ctx))
+    const select = root.querySelector('[data-prop="text-align"] select') as HTMLSelectElement
+    select.value = 'center'
+    select.dispatchEvent(new Event('change'))
+
+    expect(enviados[0]).toMatchObject({ prop: 'text-align', value: 'center' })
+  })
+
+  it('cor: escolher --lava emite prop color com var(--lava), nunca hex', () => {
+    document.documentElement.style.setProperty('--lava', '#F56F10')
+    document.body.innerHTML = `<h1 class="alvo" id="h">x</h1>`
+    const el = document.getElementById('h')!
+    const rules: StampedRule[] = [
+      { selector: ':root', media: null, props: ['--lava'] },
+      { selector: '.alvo', media: null, props: ['color'], values: { color: 'red' } },
+    ]
+    const { ctx, enviados } = montarContexto(el, rules)
+
+    const root = document.createElement('div').attachShadow({ mode: 'open' })
+    root.append(montarPainel(root, ctx))
+
+    const amostra = root.querySelector('[data-prop="color"] [data-var="--lava"]') as HTMLElement
+    amostra.click()
+
+    expect(enviados).toHaveLength(1)
+    expect(enviados[0]).toMatchObject({ prop: 'color', value: 'var(--lava)' })
+  })
+
+  it('background-color: cor de fundo não se confunde com "color" (props diferentes, mesmo grupo)', () => {
+    document.documentElement.style.setProperty('--bg', '#0c0b0a')
+    document.body.innerHTML = `<div class="alvo" id="d">x</div>`
+    const el = document.getElementById('d')!
+    const rules: StampedRule[] = [{ selector: ':root', media: null, props: ['--bg'] }]
+    const { ctx, enviados } = montarContexto(el, rules)
+
+    const root = document.createElement('div').attachShadow({ mode: 'open' })
+    root.append(montarPainel(root, ctx))
+
+    const amostra = root.querySelector('[data-prop="background-color"] [data-var="--bg"]') as HTMLElement
+    amostra.click()
+
+    expect(enviados[0]).toMatchObject({ prop: 'background-color', value: 'var(--bg)' })
+  })
+})
+
+describe('passo respeita a unidade do autor', () => {
+  // O passo (4, na definição de ESPACAMENTO) é somado na notação em que o
+  // autor ESCREVEU o valor — nunca convertido para px. Declarado em rem, o
+  // resultado continua em rem (mesmo que o número pareça grande): a garantia
+  // é "nunca trocar a unidade", não "normalizar a magnitude entre unidades".
+  it.each([
+    ['16px', '20px'],
+    ['1rem', '5rem'],
+  ])('padding declarado em %s vira %s (nunca converte unidade)', (declarado, esperado) => {
+    document.body.innerHTML = `<div class="alvo" id="d">x</div>`
+    const el = document.getElementById('d')!
+    const rules: StampedRule[] = [{ selector: '.alvo', media: null, props: ['padding'], values: { padding: declarado } }]
+    const { ctx, enviados } = montarContexto(el, rules)
+
+    const root = document.createElement('div').attachShadow({ mode: 'open' })
+    root.append(montarPainel(root, ctx))
+    ;(root.querySelector('[data-prop="padding"] .zk-mais') as HTMLElement).click()
+
+    expect(enviados[0]?.kind === 'style' && enviados[0].value).toBe(esperado)
+  })
+})
+
+describe('calc() e var() avisam e não enviam patch', () => {
+  it('margin-top em var(--x): aviso aparece, nenhum botão de passo é clicável (não existe)', () => {
+    document.body.innerHTML = `<div class="alvo" id="d">x</div>`
+    const el = document.getElementById('d')!
+    const rules: StampedRule[] = [{ selector: '.alvo', media: null, props: ['margin-top'], values: { 'margin-top': 'var(--espaco)' } }]
+    const { ctx, enviados } = montarContexto(el, rules)
+
+    const root = document.createElement('div').attachShadow({ mode: 'open' })
+    root.append(montarPainel(root, ctx))
+
+    const linha = root.querySelector('[data-prop="margin-top"]')!
+    expect(linha.querySelector('.zk-mais')).toBeNull()
+    expect(linha.querySelector('.aviso')).not.toBeNull()
+    expect(enviados).toHaveLength(0)
+  })
+
+  it('gap em calc(1rem + 2px): mesmo aviso, mesma ausência de botão', () => {
+    document.body.innerHTML = `<div class="alvo" id="d">x</div>`
+    const el = document.getElementById('d')!
+    const rules: StampedRule[] = [{ selector: '.alvo', media: null, props: ['gap'], values: { gap: 'calc(1rem + 2px)' } }]
+    const { ctx, enviados } = montarContexto(el, rules)
+
+    const root = document.createElement('div').attachShadow({ mode: 'open' })
+    root.append(montarPainel(root, ctx))
+
+    const linha = root.querySelector('[data-prop="gap"]')!
+    expect(linha.querySelector('.zk-mais')).toBeNull()
+    expect(linha.querySelector('.aviso')?.textContent).toMatch(/ajuste pelo código|IA/i)
+    expect(enviados).toHaveLength(0)
+  })
+})
+
+describe('ergonomia — grupos colapsáveis, só o relevante abre sozinho', () => {
+  it('elemento de texto (h1): grupo Tipografia começa aberto, Espaçamento fechado', () => {
+    document.body.innerHTML = `<h1 class="alvo" id="h">x</h1>`
+    const el = document.getElementById('h')!
+    const { ctx } = montarContexto(el, [])
+
+    const root = document.createElement('div').attachShadow({ mode: 'open' })
+    root.append(montarPainel(root, ctx))
+
+    const grupos = [...root.querySelectorAll('details')]
+    const tipografia = grupos.find(g => g.querySelector('summary')?.textContent === 'Tipografia')
+    const espacamento = grupos.find(g => g.querySelector('summary')?.textContent === 'Espaçamento')
+    expect(tipografia?.open).toBe(true)
+    expect(espacamento?.open).toBe(false)
+  })
+
+  it('elemento container (div): grupo Espaçamento começa aberto, Tipografia fechado', () => {
+    document.body.innerHTML = `<div class="alvo" id="d">x</div>`
+    const el = document.getElementById('d')!
+    const { ctx } = montarContexto(el, [])
+
+    const root = document.createElement('div').attachShadow({ mode: 'open' })
+    root.append(montarPainel(root, ctx))
+
+    const grupos = [...root.querySelectorAll('details')]
+    const tipografia = grupos.find(g => g.querySelector('summary')?.textContent === 'Tipografia')
+    const espacamento = grupos.find(g => g.querySelector('summary')?.textContent === 'Espaçamento')
+    expect(espacamento?.open).toBe(true)
+    expect(tipografia?.open).toBe(false)
+  })
+
+  it('grupo Cor nunca abre sozinho (fica a um clique, não empurra o layout por padrão)', () => {
+    document.body.innerHTML = `<h1 class="alvo" id="h">x</h1>`
+    const el = document.getElementById('h')!
+    const { ctx } = montarContexto(el, [])
+
+    const root = document.createElement('div').attachShadow({ mode: 'open' })
+    root.append(montarPainel(root, ctx))
+
+    const cor = [...root.querySelectorAll('details')].find(g => g.querySelector('summary')?.textContent === 'Cor')
+    expect(cor?.open).toBe(false)
+  })
+})
