@@ -25,6 +25,15 @@ interface ClientMsg {
   req: PatchRequest
   sha: string
   confirmMultiple?: boolean
+  /**
+   * "só este", o terceiro caminho do diálogo de N elementos: grava só no
+   * elemento `req.zkId`, via classe modificadora (nível 5 da política), em
+   * vez de na regra que a página inteira compartilha. Mutuamente exclusivo
+   * com `confirmMultiple` na prática (o cliente só manda um dos dois), mas
+   * o servidor não depende disso — dá prioridade a `onlyThis` se os dois
+   * vierem juntos.
+   */
+  onlyThis?: boolean
 }
 
 /**
@@ -46,6 +55,7 @@ function ehPatchRequest(v: unknown): v is PatchRequest {
       && typeof req.prop === 'string'
       && typeof req.value === 'string'
       && typeof req.targetSelector === 'string'
+      && typeof req.zkId === 'number'
       && (req.media === null || typeof req.media === 'string')
   }
   if (req.kind === 'text') {
@@ -58,6 +68,7 @@ function ehPatch(v: unknown): v is ClientMsg {
   if (typeof v !== 'object' || v === null) return false
   const m = v as Record<string, unknown>
   if (m.type !== 'patch' || typeof m.sha !== 'string') return false
+  if (m.onlyThis !== undefined && typeof m.onlyThis !== 'boolean') return false
   return ehPatchRequest(m.req)
 }
 
@@ -107,7 +118,8 @@ export async function serve(opts: ServeOptions): Promise<PincelServer> {
           return
         }
 
-        const d = decide(ctx, msg.req)
+        const scope = msg.onlyThis ? 'only-this' : 'all'
+        const d = decide(ctx, msg.req, scope)
 
         if (d.targets > 1 && !msg.confirmMultiple) {
           // Só pedido de ESTILO chega com targets > 1 (texto sempre é 1,

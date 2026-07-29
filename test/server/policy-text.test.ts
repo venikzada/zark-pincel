@@ -32,7 +32,7 @@ describe('política com operação de texto', () => {
     const ctx = doc()
     const r: PatchRequest = {
       kind: 'style', selector: '.a', prop: 'color', value: 'blue',
-      media: null, targetSelector: '.a',
+      media: null, targetSelector: '.a', zkId: 0,
     }
     expect(decide(ctx, r).kind).toBe('set-value')
   })
@@ -55,7 +55,7 @@ describe('política com operação de texto', () => {
     const ctx = doc()
     const decisaoDeTexto = decide(ctx, { kind: 'text', zkId: 0, texto: 'x' })
     const pedidoDeEstilo: PatchRequest = {
-      kind: 'style', selector: '.a', prop: 'color', value: 'blue', media: null, targetSelector: '.a',
+      kind: 'style', selector: '.a', prop: 'color', value: 'blue', media: null, targetSelector: '.a', zkId: 0,
     }
     expect(() => execute(new Editor(ctx), ctx, pedidoDeEstilo, decisaoDeTexto)).toThrow(/incompatível/)
   })

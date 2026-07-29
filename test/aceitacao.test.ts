@@ -50,7 +50,7 @@ describe('M1 — critério de pronto', () => {
       type: 'patch', sha: (await estado()).sha,
       req: {
         kind: 'style', selector: '.hero h1', prop: 'font-size', value: '34px',
-        media: '(max-width: 760px)', targetSelector: '.hero h1',
+        media: '(max-width: 760px)', targetSelector: '.hero h1', zkId: 0,
       },
     })
     expect(r.type).toBe('ok')
@@ -101,7 +101,7 @@ describe('M1 — critério de pronto', () => {
 
     const r = await patch(ws, {
       type: 'patch', sha,
-      req: { kind: 'style', selector: '.hero h1', prop: 'font-size', value: '77px', media: null, targetSelector: '.hero h1' },
+      req: { kind: 'style', selector: '.hero h1', prop: 'font-size', value: '77px', media: null, targetSelector: '.hero h1', zkId: 0 },
     })
 
     expect(r.type).toBe('conflict')
@@ -116,7 +116,7 @@ describe('M1 — critério de pronto', () => {
         type: 'patch', sha: (await estado()).sha,
         req: {
           kind: 'style', selector: '.hero h1', prop: 'font-size', value: `${30 + i}px`,
-          media: '(max-width: 760px)', targetSelector: '.hero h1',
+          media: '(max-width: 760px)', targetSelector: '.hero h1', zkId: 0,
         },
       })
       expect(r.type).toBe('ok')

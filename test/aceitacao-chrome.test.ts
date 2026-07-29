@@ -261,6 +261,105 @@ describe.skipIf(!chromePath)('aceitação em Chrome real (CDP) — painel, sele�
     expect(depoisNoDisco).not.toContain('__ZK_RULES')
   }, 20_000)
 
+  it('diálogo de N elementos: clicar num .section-title (a landing tem 4), ArrowUp, escolher "só este" — só ESSE título muda no disco', async () => {
+    // .section-title aparece 4x na landing (#problema, #diferencial,
+    // #como-funciona, #modos) — exatamente o cenário do defeito relatado:
+    // a regra governante (`.section-title`) atinge os 4, então ArrowUp
+    // dispara o diálogo de confirmação em vez de gravar direto. Clicamos no
+    // SEGUNDO (#diferencial), não no primeiro — é o caso plural que garante
+    // que "só este" não afeta sempre o mesmo elemento por acidente de índice.
+    await scrollIntoViewAndSettle(cdp, '#diferencial .section-title')
+
+    const ponto = await evaluate<{ x: number; y: number } | null>(cdp, RETANGULO_DE('#diferencial .section-title'))
+    expect(ponto, 'não achei #diferencial .section-title na página servida').not.toBeNull()
+    if (!ponto) return
+
+    await clickAt(cdp, ponto.x, ponto.y)
+
+    await waitFor(
+      () => evaluate<boolean>(cdp, `
+        (() => {
+          const host = ${ACHAR_HOST};
+          const painel = host && host.shadowRoot.querySelector('.painel');
+          return !!(painel && painel.textContent.includes('.section-title'));
+        })()
+      `),
+      { message: 'o painel nunca mostrou a seleção de .section-title depois do clique' },
+    )
+
+    const antesNoDisco = readFileSync(file, 'utf8')
+    const ocorrenciasAntes = (antesNoDisco.match(/class="section-title reveal"/g) ?? []).length
+    expect(ocorrenciasAntes, 'a landing precisa ter as 4 .section-title intactas antes do teste').toBe(4)
+
+    await pressKey(cdp, 'ArrowUp')
+
+    // o diálogo de N elementos apareceu — o arquivo NÃO mudou ainda
+    await waitFor(
+      () => evaluate<boolean>(cdp, `
+        (() => {
+          const host = ${ACHAR_HOST};
+          const painel = host && host.shadowRoot.querySelector('.painel');
+          return !!(painel && painel.textContent.includes('elementos') && !!host.shadowRoot.getElementById('so-este'));
+        })()
+      `),
+      { message: 'o diálogo de N elementos (com o botão "só este") nunca apareceu depois do ArrowUp' },
+    )
+    expect(readFileSync(file, 'utf8')).toBe(antesNoDisco)   // ainda esperando decisão — nada gravado
+
+    // os OUTROS 3 títulos estão destacados no Shadow DOM enquanto a decisão espera
+    const quantidadeDeDestaques = await evaluate<number>(cdp, `
+      (() => {
+        const host = ${ACHAR_HOST};
+        return host.shadowRoot.querySelectorAll('.destaque').length;
+      })()
+    `)
+    expect(quantidadeDeDestaques, 'o diálogo deveria ter destacado os 4 .section-title no Shadow DOM').toBe(4)
+
+    const sondaSoEste = await evaluate<{ x: number; y: number } | null>(cdp, `
+      (() => {
+        const host = ${ACHAR_HOST};
+        const btn = host && host.shadowRoot.getElementById('so-este');
+        if (!btn) return null;
+        const r = btn.getBoundingClientRect();
+        return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+      })()
+    `)
+    expect(sondaSoEste, 'botão "só este" não foi encontrado no shadow root').not.toBeNull()
+    if (!sondaSoEste) return
+
+    await clickAt(cdp, sondaSoEste.x, sondaSoEste.y)
+
+    const depoisNoDisco = await waitFor(
+      () => {
+        const atual = readFileSync(file, 'utf8')
+        return atual !== antesNoDisco ? atual : null
+      },
+      { message: 'o arquivo em disco nunca mudou depois de escolher "só este"' },
+    )
+
+    // só UM dos 4 títulos ganhou a classe modificadora — os outros 3
+    // continuam byte a byte com a marcação original
+    const ocorrenciasDepois = (depoisNoDisco.match(/class="section-title reveal"/g) ?? []).length
+    expect(ocorrenciasDepois, 'os outros 3 .section-title precisam continuar EXATAMENTE como estavam').toBe(3)
+    expect(depoisNoDisco).toMatch(/class="section-title reveal section-title--zk\d+"/)
+    expect((depoisNoDisco.match(/section-title--zk\d+/g) ?? []).length).toBe(2)   // 1 no seletor da regra + 1 no atributo class
+
+    // a regra .section-title ORIGINAL continua intacta — "só este" nunca a reescreve
+    expect(depoisNoDisco).toContain('.section-title {')
+    expect(depoisNoDisco.slice(depoisNoDisco.indexOf('.section-title {'), depoisNoDisco.indexOf('.section-title {') + 200))
+      .toContain('font-size: clamp(1.9rem, 4vw, 3.1rem);')
+
+    // nenhuma infraestrutura do overlay vazou pro arquivo
+    expect(depoisNoDisco).not.toContain('data-zk-id')
+    expect(depoisNoDisco).not.toContain('__ZK_RULES')
+    expect(depoisNoDisco).not.toContain('contenteditable')
+
+    // CSS reparseia limpo — index() já roda postcss.parse por dentro; se o
+    // CSS tivesse ficado malformado, esta linha já teria lançado.
+    const reindexado = index(depoisNoDisco)
+    expect(reindexado.root.toString()).toContain('.section-title--zk')
+  }, 20_000)
+
   it('duplo-clique num <p>, digitar e Enter grava o texto novo no arquivo — sem contenteditable no disco', async () => {
     // #problema .eyebrow é significativo por CLASSE (não é uma folha inline
     // dentro de algo maior) e é só texto — exatamente o caso que

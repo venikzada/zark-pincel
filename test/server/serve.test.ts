@@ -48,7 +48,7 @@ describe('serve', () => {
 
     const r = await trocar(ws, {
       type: 'patch', sha,
-      req: { kind: 'style', selector: '.titulo', prop: 'font-size', value: '34px', media: null, targetSelector: '.titulo' },
+      req: { kind: 'style', selector: '.titulo', prop: 'font-size', value: '34px', media: null, targetSelector: '.titulo', zkId: 0 },
     })
 
     expect(r.type).toBe('ok')
@@ -63,7 +63,7 @@ describe('serve', () => {
 
     const r = await trocar(ws, {
       type: 'patch', sha,
-      req: { kind: 'style', selector: '.card', prop: 'opacity', value: '0.5', media: null, targetSelector: '.card' },
+      req: { kind: 'style', selector: '.card', prop: 'opacity', value: '0.5', media: null, targetSelector: '.card', zkId: 3 },
     })
 
     expect(r.type).toBe('confirm')
@@ -78,7 +78,7 @@ describe('serve', () => {
 
     const r = await trocar(ws, {
       type: 'patch', sha, confirmMultiple: true,
-      req: { kind: 'style', selector: '.card', prop: 'opacity', value: '0.5', media: null, targetSelector: '.card' },
+      req: { kind: 'style', selector: '.card', prop: 'opacity', value: '0.5', media: null, targetSelector: '.card', zkId: 3 },
     })
 
     expect(r.type).toBe('ok')
@@ -86,11 +86,35 @@ describe('serve', () => {
     ws.close()
   })
 
+  it('"só este" (onlyThis:true) grava só no elemento zkId — o OUTRO .card fica intacto', async () => {
+    const ws = await conectar()
+    const sha = JSON.parse(await (await fetch(`http://localhost:${server.port}/__zk/state`)).text()).sha
+
+    // minimo.html: h1.titulo=0, span.chip=1, span.chip=2, div.card=3 ("a"), div.card=4 ("b")
+    const r = await trocar(ws, {
+      type: 'patch', sha, onlyThis: true,
+      req: { kind: 'style', selector: '.card', prop: 'opacity', value: '0.5', media: null, targetSelector: '.card', zkId: 3 },
+    })
+
+    expect(r.type).toBe('ok')
+    expect(r.targets).toBe(1)   // só o elemento zkId, não os 2 do seletor original
+    expect(r.level).toBe(5)
+
+    const out = readFileSync(file, 'utf8')
+    expect(out).toContain('class="card card--zk3"')
+    expect(out).toContain('.card--zk3 { opacity: 0.5; }')
+    // o SEGUNDO .card não ganhou a classe nem a opacidade
+    expect(out).toContain('<div class="card">b</div>')
+    // a regra .card ORIGINAL continua intacta — "só este" nunca reescreve ela
+    expect(out).toContain('.card { border: 1px solid #ccc; }')
+    ws.close()
+  })
+
   it('devolve conflito quando o sha está velho', async () => {
     const ws = await conectar()
     const r = await trocar(ws, {
       type: 'patch', sha: 'shavelho'.repeat(8),
-      req: { kind: 'style', selector: '.titulo', prop: 'font-size', value: '34px', media: null, targetSelector: '.titulo' },
+      req: { kind: 'style', selector: '.titulo', prop: 'font-size', value: '34px', media: null, targetSelector: '.titulo', zkId: 0 },
     })
     expect(r.type).toBe('conflict')
     ws.close()
@@ -104,7 +128,7 @@ describe('serve', () => {
       type: 'patch', sha,
       req: {
         kind: 'style', selector: '.titulo', prop: 'font-size', value: '24px',
-        media: '(max-width: 600px)', targetSelector: '.titulo',
+        media: '(max-width: 600px)', targetSelector: '.titulo', zkId: 0,
       },
     })
 
@@ -134,7 +158,7 @@ describe('serve', () => {
 
     const r = await trocar(ws, {
       type: 'patch', sha,
-      req: { kind: 'style', selector: '.titulo', prop: 'font-size', value: '34px', media: null, targetSelector: '.titulo' },
+      req: { kind: 'style', selector: '.titulo', prop: 'font-size', value: '34px', media: null, targetSelector: '.titulo', zkId: 0 },
     })
 
     expect(r.type).toBe('ok')

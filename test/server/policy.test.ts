@@ -35,7 +35,7 @@ describe('decide', () => {
   const ctx = load(fixture('minimo.html'))
   const req = (p: Partial<EstiloPatchRequest>): PatchRequest => ({
     kind: 'style', selector: '.titulo', prop: 'font-size', value: '34px',
-    media: null, targetSelector: '.titulo', ...p,
+    media: null, targetSelector: '.titulo', zkId: 0, ...p,
   })
 
   it('nível 1 quando a declaração já existe na regra', () => {
@@ -77,7 +77,7 @@ describe('execute — o pipeline completo', () => {
   it('nível 1: troca o valor', () => {
     const ctx = load(fixture('minimo.html'))
     const ed = new Editor(ctx)
-    const req: PatchRequest = { kind: 'style', selector: '.titulo', prop: 'font-size', value: '34px', media: null, targetSelector: '.titulo' }
+    const req: PatchRequest = { kind: 'style', selector: '.titulo', prop: 'font-size', value: '34px', media: null, targetSelector: '.titulo', zkId: 0 }
     execute(ed, ctx, req, decide(ctx, req))
     const out = ed.toString()
     expect(out).toContain('font-size: 34px;')
@@ -89,7 +89,7 @@ describe('execute — o pipeline completo', () => {
     const ed = new Editor(ctx)
     const req: PatchRequest = {
       kind: 'style', selector: '.titulo', prop: 'font-size', value: '24px',
-      media: '(max-width: 600px)', targetSelector: '.titulo',
+      media: '(max-width: 600px)', targetSelector: '.titulo', zkId: 0,
     }
     execute(ed, ctx, req, decide(ctx, req))
     const out = ed.toString()
@@ -106,7 +106,7 @@ describe('execute — o pipeline completo', () => {
     const ed = new Editor(ctx)
     const req: PatchRequest = {
       kind: 'style', selector: '.chip', prop: 'font-size', value: '12px',
-      media: '(max-width: 600px)', targetSelector: '.chip',
+      media: '(max-width: 600px)', targetSelector: '.chip', zkId: 1,
     }
     execute(ed, ctx, req, decide(ctx, req))
     const out = ed.toString()
@@ -125,7 +125,7 @@ describe('execute — o pipeline completo', () => {
   it('nunca escreve !important', () => {
     const ctx = load(fixture('minimo.html'))
     const ed = new Editor(ctx)
-    const req: PatchRequest = { kind: 'style', selector: '.titulo', prop: 'font-size', value: '34px', media: null, targetSelector: '.titulo' }
+    const req: PatchRequest = { kind: 'style', selector: '.titulo', prop: 'font-size', value: '34px', media: null, targetSelector: '.titulo', zkId: 0 }
     execute(ed, ctx, req, decide(ctx, req))
     expect(ed.toString()).not.toContain('!important')
   })
@@ -135,7 +135,7 @@ describe('execute — o pipeline completo', () => {
     expect(() => {
       const req: PatchRequest = {
         kind: 'style', selector: '.titulo', prop: 'font-size', value: '34px !important',
-        media: null, targetSelector: '.titulo',
+        media: null, targetSelector: '.titulo', zkId: 0,
       }
       execute(new Editor(ctx), ctx, req, decide(ctx, req))
     }).toThrow(/proibido pela política/)
@@ -146,7 +146,7 @@ describe('execute — o pipeline completo', () => {
     const ed = new Editor(ctx)
     const req: PatchRequest = {
       kind: 'style', selector: '.titulo', prop: 'font-size', value: '18px',
-      media: '(max-width: 480px)', targetSelector: '.titulo',
+      media: '(max-width: 480px)', targetSelector: '.titulo', zkId: 0,
     }
     execute(ed, ctx, req, decide(ctx, req))
     const out = ed.toString()
@@ -171,7 +171,7 @@ describe('execute — o pipeline completo', () => {
     const ctx = load(fixture('minimo.html'))
     const req: PatchRequest = {
       kind: 'style', selector: '.titulo', prop: 'font-size', value: '18px',
-      media: '(prefers-color-scheme: dark)', targetSelector: '.titulo',
+      media: '(prefers-color-scheme: dark)', targetSelector: '.titulo', zkId: 0,
     }
     const d = decide(ctx, req)
     expect(d.level).toBe(3)
@@ -182,7 +182,7 @@ describe('execute — o pipeline completo', () => {
 describe('execute — barreira de saneamento de prop/value na fronteira (I3)', () => {
   const ctx = load(fixture('minimo.html'))
   const reqBase = (over: Partial<EstiloPatchRequest>): PatchRequest => ({
-    kind: 'style', selector: '.titulo', prop: 'font-size', value: '34px', media: null, targetSelector: '.titulo', ...over,
+    kind: 'style', selector: '.titulo', prop: 'font-size', value: '34px', media: null, targetSelector: '.titulo', zkId: 0, ...over,
   })
 
   it('rejeita value com ; escondendo uma segunda declaração', () => {

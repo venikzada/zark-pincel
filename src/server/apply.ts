@@ -3,6 +3,7 @@ import type { Container, Declaration, Rule } from 'postcss'
 import { abs, type DocContext } from './load.js'
 import { declValueRange, indentOf, isOneLine, needsSemicolon, textOf } from './css-offsets.js'
 import { detectConvention, findMedia } from './convention.js'
+import { elementoPorZkId } from './zkid.js'
 
 /**
  * Acumula todas as edições num único MagicString sobre o texto ORIGINAL.
@@ -102,6 +103,53 @@ export class Editor {
     const ind = indentOf(last)
     const body = Object.entries(decls).map(([p, v]) => `${p}: ${v};`).join(' ')
     this.ms.appendLeft(abs(this.ctx, last.source!.end!.offset), `\n${ind}${selector} { ${body} }`)
+    this.edits++
+  }
+
+  /**
+   * Insere uma regra nova logo depois de `anchor`, no MESMO container em que
+   * `anchor` já vive (raiz ou dentro do @media que for). Usado pela classe
+   * modificadora do "só este": duas regras de mesma especificidade (a
+   * original e a `.base--zkN` que a modifica) são desempatadas pela cascata
+   * por ORDEM DE ORIGEM — "depois da regra que ela modifica" é a única
+   * posição que garante que a modificadora vence, e "mesmo container" garante
+   * que ela não escapa pra fora de um @media em que a original esteja.
+   */
+  insertRuleAfter(anchor: Rule, selector: string, decls: Record<string, string>): void {
+    const ind = indentOf(anchor)
+    const body = Object.entries(decls).map(([p, v]) => `${p}: ${v};`).join(' ')
+    this.ms.appendLeft(abs(this.ctx, anchor.source!.end!.offset), `\n${ind}${selector} { ${body} }`)
+    this.edits++
+  }
+
+  /**
+   * Acrescenta `className` ao atributo `class` do elemento carimbado
+   * `zkId`, preservando as classes já existentes (e o estilo de aspas do
+   * autor) — ou cria o atributo do zero se o elemento ainda não tinha
+   * nenhuma classe. É a única operação desta classe que edita o HTML fora
+   * de `overwriteRange`/texto: usada pelo "só este" (nível 5) para prender a
+   * classe modificadora no elemento certo, nunca nos outros que a regra
+   * original também atinge.
+   */
+  addClassToElement(zkId: number, className: string): void {
+    const el = elementoPorZkId(this.ctx, zkId)
+    if (!el) throw new Error(`elemento ${zkId} não encontrado no arquivo`)
+    const startTag = el.sourceCodeLocation?.startTag
+    if (!startTag) throw new Error(`elemento ${zkId} não tem tag de abertura no arquivo`)
+
+    // Offsets de `startTag`/`startTag.attrs` vêm do parse5 sobre o HTML
+    // INTEIRO (não do CSS), logo já são absolutos — diferente dos offsets de
+    // postcss usados no resto desta classe, estes NUNCA passam por `abs()`.
+    const classAttr = startTag.attrs?.class
+    if (classAttr) {
+      const bruto = this.ctx.html.slice(classAttr.startOffset, classAttr.endOffset)
+      const aspas = /=(['"])/.exec(bruto)?.[1] ?? '"'
+      const atual = el.attribs?.class ?? ''
+      this.ms.overwrite(classAttr.startOffset, classAttr.endOffset, `class=${aspas}${atual} ${className}${aspas}`)
+    } else {
+      const at = startTag.startOffset + 1 + el.name.length
+      this.ms.appendLeft(at, ` class="${className}"`)
+    }
     this.edits++
   }
 

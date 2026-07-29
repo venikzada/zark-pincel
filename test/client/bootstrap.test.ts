@@ -40,7 +40,8 @@ interface PatchEnviado {
   type: 'patch'
   sha: string
   confirmMultiple?: boolean
-  req: { selector: string; prop: string; value: string; media: string | null; targetSelector: string }
+  onlyThis?: boolean
+  req: { selector: string; prop: string; value: string; media: string | null; targetSelector: string; zkId: number }
 }
 
 /**
@@ -407,6 +408,165 @@ describe('defeito (c) — confirm mostra diálogo e não grava sozinho', () => {
     expect(socket.send).toHaveBeenCalledTimes(1)   // nenhum reenvio
     // volta a mostrar a seleção normal (com os botões A-/A+)
     expect(root.getElementById('mais')).not.toBeNull()
+  })
+
+  it('"só este" reenvia o MESMO patch com onlyThis:true (terceiro caminho, distinto de mudar todos)', () => {
+    document.body.innerHTML = `<div data-zk-id="1" class="card">a</div>`
+    const alvo = document.querySelector('.card')!
+    const { socket, receberDoServidor } = criarSocketFalso()
+    const { host, root } = montar({ criarSocket: () => socket })
+
+    document.elementFromPoint = () => alvo
+    clicarEm(document.body)
+    document.elementFromPoint = () => host
+    clicarEm(root.getElementById('mais')!)
+
+    receberDoServidor({ type: 'confirm', targets: 8, selector: '.card', level: 2 })
+    const botaoSoEste = root.getElementById('so-este')
+    expect(botaoSoEste).not.toBeNull()
+
+    clicarEm(botaoSoEste!)
+
+    expect(socket.send).toHaveBeenCalledTimes(2)
+    const primeiro = mensagemEnviada(socket, 0)
+    const reenviado = mensagemEnviada(socket, 1)
+    expect(reenviado.req).toEqual(primeiro.req)
+    expect(reenviado.onlyThis).toBe(true)
+    expect(reenviado.confirmMultiple).toBeUndefined()
+  })
+
+  // Cada tecla num teste PRÓPRIO (não os três num só) — `montar()` liga
+  // listeners em `document` que só somem no `afterEach` global; três
+  // instâncias vivas ao mesmo tempo dentro do MESMO teste reagiriam ao
+  // clique/tecla umas das outras (múltiplos listeners no mesmo document,
+  // mesma fase — stopPropagation não impede os outros de rodar).
+  it('teclado: "1" com o diálogo pendente manda mudar todos', () => {
+    document.body.innerHTML = `<div data-zk-id="1" class="card">a</div>`
+    const alvo = document.querySelector('.card')!
+    const { socket, receberDoServidor } = criarSocketFalso()
+    const { host, root } = montar({ criarSocket: () => socket })
+
+    document.elementFromPoint = () => alvo
+    clicarEm(document.body)
+    document.elementFromPoint = () => host
+    clicarEm(root.getElementById('mais')!)
+    receberDoServidor({ type: 'confirm', targets: 8, selector: '.card', level: 2 })
+
+    teclar('1')
+
+    expect(socket.send).toHaveBeenCalledTimes(2)
+    expect(mensagemEnviada(socket, 1).confirmMultiple).toBe(true)
+  })
+
+  it('teclado: "2" com o diálogo pendente manda só este', () => {
+    document.body.innerHTML = `<div data-zk-id="1" class="card">a</div>`
+    const alvo = document.querySelector('.card')!
+    const { socket, receberDoServidor } = criarSocketFalso()
+    const { host, root } = montar({ criarSocket: () => socket })
+
+    document.elementFromPoint = () => alvo
+    clicarEm(document.body)
+    document.elementFromPoint = () => host
+    clicarEm(root.getElementById('mais')!)
+    receberDoServidor({ type: 'confirm', targets: 8, selector: '.card', level: 2 })
+
+    teclar('2')
+
+    expect(socket.send).toHaveBeenCalledTimes(2)
+    expect(mensagemEnviada(socket, 1).onlyThis).toBe(true)
+  })
+
+  it('teclado: Esc com o diálogo pendente cancela, sem reenviar nada', () => {
+    document.body.innerHTML = `<div data-zk-id="1" class="card">a</div>`
+    const alvo = document.querySelector('.card')!
+    const { socket, receberDoServidor } = criarSocketFalso()
+    const { host, root } = montar({ criarSocket: () => socket })
+
+    document.elementFromPoint = () => alvo
+    clicarEm(document.body)
+    document.elementFromPoint = () => host
+    clicarEm(root.getElementById('mais')!)
+    receberDoServidor({ type: 'confirm', targets: 8, selector: '.card', level: 2 })
+
+    teclar('Escape')
+
+    expect(socket.send).toHaveBeenCalledTimes(1)   // nenhum reenvio
+    expect(root.getElementById('mais')).not.toBeNull()   // voltou à seleção normal
+  })
+})
+
+describe('defeito (a) — destaques dos elementos afetados pelo diálogo de N elementos', () => {
+  /** Posiciona um elemento dentro da viewport, num retângulo previsível pro teste. */
+  const posicionar = (el: HTMLElement, top: number): void => {
+    el.getBoundingClientRect = () => ({
+      left: 0, top, right: 200, bottom: top + 40, width: 200, height: 40,
+    }) as DOMRect
+  }
+
+  it('confirm com 4 alvos marca os 4 no Shadow DOM — o selecionado diferente dos outros 3; cancelar remove tudo; NENHUM atributo muda no DOM da página', () => {
+    document.body.innerHTML = `
+      <h2 data-zk-id="1" class="section-title">Um</h2>
+      <h2 data-zk-id="2" class="section-title">Dois</h2>
+      <h2 data-zk-id="3" class="section-title">Três</h2>
+      <h2 data-zk-id="4" class="section-title">Quatro</h2>`
+    const [e1, e2, e3, e4] = document.querySelectorAll<HTMLElement>('.section-title')
+    ;[e1!, e2!, e3!, e4!].forEach((el, i) => posicionar(el, i * 60))
+
+    const outerHtmlAntes = e2!.outerHTML   // um dos OUTROS (não o selecionado)
+
+    const { socket, receberDoServidor } = criarSocketFalso()
+    const { host, root } = montar({ criarSocket: () => socket })
+
+    document.elementFromPoint = () => e1!
+    clicarEm(document.body)
+    document.elementFromPoint = () => host
+    clicarEm(root.getElementById('mais')!)
+
+    receberDoServidor({ type: 'confirm', targets: 4, selector: '.section-title', level: 2 })
+
+    const destaques = [...root.querySelectorAll('.destaque')]
+    expect(destaques).toHaveLength(4)
+    expect(root.querySelectorAll('.destaque-selecionado')).toHaveLength(1)   // e1
+    expect(root.querySelectorAll('.destaque-outros')).toHaveLength(3)        // e2, e3, e4
+
+    // pointer-events:none — os destaques nunca podem interceptar clique
+    for (const d of destaques) {
+      expect(getComputedStyle(d as Element).pointerEvents).toBe('none')
+    }
+
+    // nenhum atributo/classe foi tocado no elemento da página — a marcação
+    // vive INTEIRAMENTE no Shadow DOM, nunca setAttribute/classList no autor
+    expect(e2!.outerHTML).toBe(outerHtmlAntes)
+    expect(e1!.outerHTML).not.toContain('destaque')
+
+    clicarEm(root.getElementById('cancelar')!)
+    expect(root.querySelectorAll('.destaque')).toHaveLength(0)
+    expect(e2!.outerHTML).toBe(outerHtmlAntes)
+  })
+
+  it('trocar de seleção (clicar noutro elemento) também limpa os destaques pendentes', () => {
+    document.body.innerHTML = `
+      <h2 data-zk-id="1" class="section-title">Um</h2>
+      <h2 data-zk-id="2" class="section-title">Dois</h2>
+      <div data-zk-id="3" id="outro">Outro</div>`
+    const [e1, e2] = document.querySelectorAll<HTMLElement>('.section-title')
+    ;[e1!, e2!].forEach((el, i) => posicionar(el, i * 60))
+    const outro = document.getElementById('outro')!
+
+    const { socket, receberDoServidor } = criarSocketFalso()
+    const { host, root } = montar({ criarSocket: () => socket })
+
+    document.elementFromPoint = () => e1!
+    clicarEm(document.body)
+    document.elementFromPoint = () => host
+    clicarEm(root.getElementById('mais')!)
+    receberDoServidor({ type: 'confirm', targets: 2, selector: '.section-title', level: 2 })
+    expect(root.querySelectorAll('.destaque')).toHaveLength(2)
+
+    document.elementFromPoint = () => outro
+    clicarEm(document.body)
+
+    expect(root.querySelectorAll('.destaque')).toHaveLength(0)
   })
 })
 

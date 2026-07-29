@@ -1,6 +1,6 @@
-import * as CSSselect from 'css-select'
 import type { DocContext } from './load.js'
 import type { Editor } from './apply.js'
+import { elementoPorZkId } from './zkid.js'
 
 /**
  * Escapa o que quebraria o markup. NÃO escapa aspas: o texto vai para
@@ -9,36 +9,6 @@ import type { Editor } from './apply.js'
  */
 export function escapeHtmlText(s: string): string {
   return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-}
-
-interface NoDeTexto {
-  type: string
-  sourceCodeLocation?: { startOffset: number; endOffset: number }
-}
-
-interface ElementoLocalizado {
-  name: string
-  childNodes?: NoDeTexto[]
-  sourceCodeLocation?: {
-    startTag?: { endOffset: number }
-    endTag?: { startOffset: number }
-  }
-}
-
-/**
- * Enésimo elemento carimbável do body — MESMA ordem e MESMO filtro que
- * stamp.ts usa para atribuir `data-zk-id` (seletor idêntico, e só conta
- * elemento que tem `startTag` no código-fonte). Divergir daqui faria o
- * índice do carimbo apontar para um elemento diferente do que o cliente viu.
- */
-function elementoPorZkId(ctx: DocContext, zkId: number): ElementoLocalizado | null {
-  const todos = CSSselect.selectAll(
-    'body *:not(script):not(style)',
-    ctx.doc as never,
-  ) as unknown as ElementoLocalizado[]
-
-  const comOrigem = todos.filter(e => e.sourceCodeLocation?.startTag)
-  return comOrigem[zkId] ?? null
 }
 
 /**

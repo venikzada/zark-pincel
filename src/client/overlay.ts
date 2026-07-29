@@ -118,12 +118,15 @@ export function seletorDe(el: Element): string {
  * Envelope enviado ao servidor a cada edição — espelha estruturalmente o
  * `ClientMsg` interno de serve.ts (não importado daqui porque não é
  * exportado por aquele módulo; os dois lados só combinam por JSON).
+ * `onlyThis` é o terceiro caminho do diálogo de N elementos ("só este") —
+ * ortogonal a `confirmMultiple` (o cliente nunca manda os dois juntos).
  */
 interface PatchEnvelope {
   type: 'patch'
   req: PatchRequest
   sha: string
   confirmMultiple?: boolean
+  onlyThis?: boolean
 }
 
 /** Respostas possíveis do servidor, na forma do protocolo descrito em serve.ts. */
@@ -205,6 +208,24 @@ export function montarOverlay(root: ShadowRoot, enviar: (m: unknown) => void): O
     .dica { margin-top: 6px; opacity: .6; font-size: 11px; }
     button { background: #F56F10; color: #16130f; border: 0; border-radius: 6px;
              padding: 6px 10px; font: inherit; font-weight: 600; cursor: pointer; }
+
+    /* destaques do diálogo de N elementos: marcações no Shadow DOM, nunca no
+       elemento do autor — pointer-events:none pra nunca interceptar clique. */
+    .destaque { position: fixed; pointer-events: none; z-index: 2147483647; border-radius: 3px; box-sizing: border-box; }
+    .destaque-selecionado { border: 2px solid #F56F10; background: rgba(245,111,16,.10); }
+    .destaque-outros { border: 2px dashed #F56F10; animation: zk-piscar 900ms ease-in-out infinite; }
+    @keyframes zk-piscar { 0%, 100% { opacity: .35; } 50% { opacity: .95; } }
+
+    /* diálogo de confirmação: precisa parecer uma PERGUNTA aguardando
+       resposta, não um erro — moldura própria, botões bem distintos entre si. */
+    .pergunta { border: 1px solid #F56F10; background: rgba(245,111,16,.10); border-radius: 8px;
+                padding: 10px 12px; margin: 0 0 10px; }
+    .pergunta-titulo { font-weight: 700; color: #F56F10; text-transform: uppercase;
+                        font-size: 11px; letter-spacing: .06em; margin-bottom: 6px; }
+    .botoes-confirm { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+    .botao-primario { background: #F56F10; color: #16130f; }
+    .botao-secundario { background: transparent; color: #F56F10; border: 1px solid #F56F10; }
+    .botao-neutro { background: transparent; color: #a39c91; border: 1px solid rgba(246,242,236,.16); }
   `
   const contorno = document.createElement('div')
   contorno.className = 'contorno'
@@ -220,15 +241,67 @@ export function montarOverlay(root: ShadowRoot, enviar: (m: unknown) => void): O
   let govAtual: Governing | null = null
   let mediaAtual: string | null = null
   // Guarda o último patch efetivamente enviado — precisa para (1) reenviar
-  // com confirmMultiple:true quando o servidor pede confirmação e (2) para
-  // aplicar o feedback visual imediato quando a resposta `ok` chega.
+  // com confirmMultiple:true/onlyThis:true quando o servidor pede confirmação
+  // e (2) para aplicar o feedback visual imediato quando a resposta `ok` chega.
   let ultimoEnvio: PatchEnvelope | null = null
+  // true enquanto o diálogo de N elementos está na tela aguardando resposta —
+  // é o que liga 1/2/Esc no teclado aos três botões (defeito c).
+  let confirmPendente = false
+  // Marcações do Shadow DOM que destacam os elementos que a regra atinge,
+  // enquanto o diálogo de N elementos está aberto — nunca tocam o DOM da
+  // página (defeito a).
+  let destaques: HTMLElement[] = []
+
+  /** Remove todas as marcações de destaque — chamado ao responder, cancelar, ou trocar de seleção. */
+  const limparDestaques = (): void => {
+    for (const d of destaques) d.remove()
+    destaques = []
+  }
+
+  /**
+   * Marca no Shadow DOM todos os elementos que `selector` atinge — o
+   * SELECIONADO com contorno sólido, os outros piscando em laranja
+   * tracejado, pra virar decisão informada em vez de aviso abstrato. Nunca
+   * `setAttribute`/`classList` no elemento do autor: cada marcação é uma
+   * `<div>` nossa, posicionada por cima via `getBoundingClientRect`, com
+   * `pointer-events: none` (nunca intercepta clique). Com mais de 20
+   * elementos, marca só os visíveis na viewport agora — não vale o custo de
+   * marcar uma lista grande inteira fora da tela.
+   */
+  const desenharDestaques = (selector: string): void => {
+    limparDestaques()
+    let elementos: Element[]
+    try {
+      elementos = [...document.querySelectorAll(selector)]
+    } catch {
+      return   // seletor que o navegador não aceita: nada a destacar
+    }
+
+    const dentroDaViewport = (el: Element): boolean => {
+      const r = el.getBoundingClientRect()
+      return r.bottom >= 0 && r.top <= window.innerHeight && r.right >= 0 && r.left <= window.innerWidth
+    }
+    const alvos = elementos.length > 20 ? elementos.filter(dentroDaViewport) : elementos
+
+    for (const el of alvos) {
+      const r = el.getBoundingClientRect()
+      const marca = document.createElement('div')
+      marca.className = el === alvo ? 'destaque destaque-selecionado' : 'destaque destaque-outros'
+      Object.assign(marca.style, {
+        top: `${r.top}px`, left: `${r.left}px`, width: `${r.width}px`, height: `${r.height}px`,
+      })
+      root.append(marca)
+      destaques.push(marca)
+    }
+  }
 
   /** Limpa a seleção — usado pelo `Escape` do teclado. Sem alvo, nada é editável. */
   const limparSelecao = (): void => {
     alvo = null
     govAtual = null
     mediaAtual = null
+    confirmPendente = false
+    limparDestaques()
     contorno.style.display = 'none'
     painel.textContent = 'clique num elemento'
   }
@@ -247,6 +320,12 @@ export function montarOverlay(root: ShadowRoot, enviar: (m: unknown) => void): O
     if (!alvo) return false
     const elAtual = alvo
     const valorDeclarado = govAtual?.value ?? null
+
+    // Sem data-zk-id válido não há onde gravar — não deveria acontecer
+    // (selecionavel já exigiu o atributo antes de `alvo` ser definido), mas
+    // recusamos explicitamente em vez de mandar um zkId inventado.
+    const zkId = zkIdDe(elAtual)
+    if (zkId === null) return false
 
     // Notação não escalável (var/calc/min/max): nunca inventa uma
     // transformação — mesma recusa que já impedia os botões de existir.
@@ -272,6 +351,7 @@ export function montarOverlay(root: ShadowRoot, enviar: (m: unknown) => void): O
       selector: govAtual?.selector ?? seletorDe(elAtual),
       prop: 'font-size',
       value,
+      zkId,
       media: mediaAtual,
       targetSelector: govAtual?.selector ?? seletorDe(elAtual),
     }
@@ -346,6 +426,11 @@ export function montarOverlay(root: ShadowRoot, enviar: (m: unknown) => void): O
     e.preventDefault()
     e.stopPropagation()
 
+    // Trocar de seleção abandona qualquer diálogo pendente — os destaques da
+    // regra anterior não fazem mais sentido nenhum na tela.
+    confirmPendente = false
+    limparDestaques()
+
     const el = escolherAlvo(sob, window.innerWidth * window.innerHeight, { x: e.clientX, y: e.clientY })
     const pode = selecionavel(el)
     if (!pode.ok) {
@@ -388,6 +473,9 @@ export function montarOverlay(root: ShadowRoot, enviar: (m: unknown) => void): O
     e.preventDefault()
     e.stopPropagation()
 
+    confirmPendente = false
+    limparDestaques()
+
     const el = escolherAlvo(sob, window.innerWidth * window.innerHeight, { x: e.clientX, y: e.clientY })
     const pode = podeEditarTexto(el)
     if (!pode.ok) {
@@ -405,6 +493,34 @@ export function montarOverlay(root: ShadowRoot, enviar: (m: unknown) => void): O
   document.addEventListener('dblclick', aoDarDuploClique, true)
 
   /**
+   * As três respostas ao diálogo de N elementos — compartilhadas pelo clique
+   * no botão (case 'confirm' de handleResponse, abaixo) E pelo teclado
+   * (aoTeclado, logo a seguir), pra não duplicar a lógica de cada caminho em
+   * dois lugares.
+   */
+  const responderMudarTodos = (): void => {
+    confirmPendente = false
+    limparDestaques()
+    if (!ultimoEnvio) return
+    const reenvio: PatchEnvelope = { ...ultimoEnvio, confirmMultiple: true }
+    ultimoEnvio = reenvio
+    enviar(reenvio)
+  }
+  const responderSoEste = (): void => {
+    confirmPendente = false
+    limparDestaques()
+    if (!ultimoEnvio) return
+    const reenvio: PatchEnvelope = { ...ultimoEnvio, onlyThis: true }
+    ultimoEnvio = reenvio
+    enviar(reenvio)
+  }
+  const responderCancelar = (): void => {
+    confirmPendente = false
+    limparDestaques()
+    renderizarSelecao()
+  }
+
+  /**
    * `ArrowUp`/`ArrowDown` ajustam o valor do elemento selecionado — só
    * quando HÁ seleção (sem `alvo`, nada é capturado: a página continua
    * rolando normalmente com as setas) e nunca quando o usuário está
@@ -412,9 +528,22 @@ export function montarOverlay(root: ShadowRoot, enviar: (m: unknown) => void): O
    * edição de texto). `Escape` limpa a seleção. `preventDefault` só quando
    * de fato agimos, pelo mesmo motivo: não quebrar o comportamento padrão do
    * navegador nos demais casos.
+   *
+   * Com o diálogo de N elementos na tela (`confirmPendente`), o teclado
+   * responde a ELE em vez de tentar ajustar o valor — o usuário já está com
+   * a mão nas setas, mas aqui quem faz sentido é 1 (mudar todos), 2 (só
+   * este) e Esc (cancelar); nenhuma outra tecla faz nada enquanto a
+   * pergunta está pendente, pra não disparar um ajuste por engano.
    */
   const aoTeclado = (e: KeyboardEvent): void => {
     if (estaDigitando(e.target)) return
+
+    if (confirmPendente) {
+      if (e.key === '1') { e.preventDefault(); responderMudarTodos() }
+      else if (e.key === '2') { e.preventDefault(); responderSoEste() }
+      else if (e.key === 'Escape') { e.preventDefault(); responderCancelar() }
+      return
+    }
 
     if (e.key === 'Escape') {
       if (!alvo) return
@@ -445,8 +574,16 @@ export function montarOverlay(root: ShadowRoot, enviar: (m: unknown) => void): O
           // não é um atributo ou classe permanente. Edição de TEXTO não passa
           // por aqui: o contenteditable já mostrou a mudança ao vivo, na tela,
           // antes mesmo do servidor confirmar.
-          const { prop, value, targetSelector } = ultimoEnvio.req
-          for (const alvoVisivel of document.querySelectorAll(targetSelector)) {
+          //
+          // "só este" gravou SÓ no elemento `zkId` (classe modificadora) —
+          // aplicar em todo `targetSelector` mostraria a mudança em elementos
+          // que o arquivo não alterou. Sem onlyThis, o comportamento de
+          // sempre continua: todo mundo que a regra atinge muda junto.
+          const { prop, value, targetSelector, zkId } = ultimoEnvio.req
+          const alvosVisiveis = ultimoEnvio.onlyThis
+            ? document.querySelectorAll(`[data-zk-id="${zkId}"]`)
+            : document.querySelectorAll(targetSelector)
+          for (const alvoVisivel of alvosVisiveis) {
             // querySelectorAll devolve Element genérico; sabemos que são
             // elementos de marcação HTML do documento servido (stamp.ts
             // carimba `body *`), não SVG — cast seguro para acessar .style.
@@ -470,21 +607,24 @@ export function montarOverlay(root: ShadowRoot, enviar: (m: unknown) => void): O
       }
 
       case 'confirm': {
+        confirmPendente = true
+        desenharDestaques(msg.selector)
+
         painel.innerHTML = `
-          <div>essa regra atinge ${msg.targets} elementos</div>
-          <div style="margin-top:8px">
-            <button id="mudar-todos">mudar todos</button> <button id="cancelar">cancelar</button>
+          <div class="pergunta">
+            <div class="pergunta-titulo">⚠ aguardando decisão</div>
+            <div>essa regra atinge <b>${msg.targets}</b> elementos — o que fazer?</div>
+            <div class="botoes-confirm">
+              <button id="mudar-todos" class="botao-primario">mudar todos (${msg.targets})</button>
+              <button id="so-este" class="botao-secundario">só este</button>
+              <button id="cancelar" class="botao-neutro">cancelar</button>
+            </div>
+            <div class="dica">1 mudar todos · 2 só este · esc cancela</div>
           </div>`
 
-        root.getElementById?.('mudar-todos')?.addEventListener('click', () => {
-          if (!ultimoEnvio) return
-          const reenvio: PatchEnvelope = { ...ultimoEnvio, confirmMultiple: true }
-          ultimoEnvio = reenvio
-          enviar(reenvio)
-        })
-        root.getElementById?.('cancelar')?.addEventListener('click', () => {
-          renderizarSelecao()
-        })
+        root.getElementById?.('mudar-todos')?.addEventListener('click', responderMudarTodos)
+        root.getElementById?.('so-este')?.addEventListener('click', responderSoEste)
+        root.getElementById?.('cancelar')?.addEventListener('click', responderCancelar)
         break
       }
 
@@ -501,6 +641,7 @@ export function montarOverlay(root: ShadowRoot, enviar: (m: unknown) => void): O
   const destroy = (): void => {
     // Ver comentário de OverlayHandle.destroy: existe para isolamento de
     // teste, não por um caminho de produção real.
+    limparDestaques()
     document.removeEventListener('mousemove', aoMoverMouse)
     document.removeEventListener('click', aoClicar, true)
     document.removeEventListener('dblclick', aoDarDuploClique, true)

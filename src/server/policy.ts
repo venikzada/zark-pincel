@@ -4,16 +4,31 @@ import type { DocContext } from './load.js'
 import { findMedia, findRule, parseMediaQuery } from './convention.js'
 import type { Editor } from './apply.js'
 import { setText } from './text.js'
+import { modifierClassNameFor } from './modifier-class.js'
 
 /**
  * União discriminada por `kind`: uma edição de ESTILO (CSS, o motor do M1) ou
  * uma edição de TEXTO (HTML, via text.ts). As duas chegam pelo mesmo
  * WebSocket como `{ type: 'patch', req: PatchRequest, ... }` — o campo `kind`
  * é o que separa as duas famílias de decisão/execução daqui pra frente.
+ * `zkId` no pedido de estilo identifica QUAL elemento foi selecionado — o
+ * cliente já tem esse dado (é o próprio `data-zk-id`); sem ele o servidor não
+ * tinha como saber em qual elemento específico gravar o "só este" (nível 5).
  */
 export type PatchRequest =
-  | { kind: 'style'; selector: string; prop: string; value: string; media: string | null; targetSelector: string }
+  | { kind: 'style'; selector: string; prop: string; value: string; media: string | null; targetSelector: string; zkId: number }
   | { kind: 'text'; zkId: number; texto: string }
+
+/**
+ * O que fazer com a regra MODIFICADORA do "só este" (nível 5), uma vez que
+ * já sabemos o nome dela: ela pode já existir (edita — igual níveis 1/2, só
+ * que na regra modificadora) ou precisar nascer agora (igual nível 3, só que
+ * ancorada logo depois da regra original em vez de "no fim do bloco").
+ */
+export type OnlyThisAction =
+  | { kind: 'set-value'; rule: Rule }
+  | { kind: 'add-decl'; rule: Rule }
+  | { kind: 'create-rule'; anchorRule: Rule | null; media: string | null }
 
 export type Decision =
   | { level: 0; kind: 'set-text'; zkId: number; targets: 1 }
@@ -21,6 +36,23 @@ export type Decision =
   | { level: 2; kind: 'add-decl'; rule: Rule; targets: number }
   | { level: 3; kind: 'create-rule'; media: string | null; targets: number }
   | { level: 4; kind: 'inline'; reason: string; targets: number }
+  | {
+      level: 5
+      kind: 'only-this'
+      targets: 1
+      zkId: number
+      className: string
+      classJaPresente: boolean
+      action: OnlyThisAction
+    }
+
+/**
+ * Escopo da gravação: 'all' é o caminho de sempre (a política decide entre
+ * os níveis 0-4, sobre a regra ORIGINAL); 'only-this' é o "só este" do
+ * diálogo de N elementos — sempre nível 5, sempre sobre uma classe
+ * modificadora presa a UM elemento só.
+ */
+export type Scope = 'all' | 'only-this'
 
 /** Quantos elementos do documento o seletor atinge. Alimenta o diálogo de confirmação. */
 export function countTargets(ctx: DocContext, selector: string): number {
@@ -33,14 +65,53 @@ export function countTargets(ctx: DocContext, selector: string): number {
 }
 
 /**
- * Política de gravação, na ordem da spec §7.3. Para no primeiro nível aplicável.
- * O nível 4 (inline) é fallback declarado, nunca conveniência.
+ * Decisão do "só este": sempre 1 alvo (o elemento `req.zkId`, nunca os
+ * outros que a regra original também atinge). A classe modificadora é
+ * reaproveitada se o elemento já tiver uma (`modifierClassNameFor`); a regra
+ * dela é editada se já existir, ou criada ancorada logo depois da regra
+ * ORIGINAL (`anchorRule`) — nunca no fim do bloco, porque duas regras de
+ * mesma especificidade são desempatadas pela cascata por ordem de origem, e
+ * "depois da original" é a única posição que garante que a modificadora
+ * vence. Sem regra original (nível 3 "puro"), cai no mesmo posicionamento
+ * padrão que uma regra nova sem "só este" usaria.
  */
-export function decide(ctx: DocContext, req: PatchRequest): Decision {
+function decideOnlyThis(ctx: DocContext, req: Extract<PatchRequest, { kind: 'style' }>): Decision {
+  const { className, reused } = modifierClassNameFor(ctx, req.selector, req.zkId)
+  const modifierSelector = `.${className}`
+  const modifierRule = findRule(ctx, modifierSelector, req.media)
+
+  if (modifierRule) {
+    const jaTem = modifierRule.nodes.some(
+      (n): n is Declaration => n.type === 'decl' && n.prop === req.prop,
+    )
+    return {
+      level: 5, kind: 'only-this', targets: 1, zkId: req.zkId, className, classJaPresente: reused,
+      action: jaTem ? { kind: 'set-value', rule: modifierRule } : { kind: 'add-decl', rule: modifierRule },
+    }
+  }
+
+  const anchorRule = findRule(ctx, req.selector, req.media)
+  return {
+    level: 5, kind: 'only-this', targets: 1, zkId: req.zkId, className, classJaPresente: reused,
+    action: { kind: 'create-rule', anchorRule, media: req.media },
+  }
+}
+
+/**
+ * Política de gravação, na ordem da spec §7.3. Para no primeiro nível aplicável.
+ * O nível 4 (inline) é fallback declarado, nunca conveniência. `scope`
+ * ('all', o padrão) decide entre os níveis 0-4 de sempre; 'only-this' desvia
+ * para o nível 5 (a classe modificadora do "só este"), sempre com 1 alvo.
+ */
+export function decide(ctx: DocContext, req: PatchRequest, scope: Scope = 'all'): Decision {
   // Texto não tem nível: não passa pela cascata CSS, não conta alvos (é
   // sempre o próprio elemento carimbado) e não pede confirmação.
   if (req.kind === 'text') {
     return { level: 0, kind: 'set-text', zkId: req.zkId, targets: 1 }
+  }
+
+  if (scope === 'only-this') {
+    return decideOnlyThis(ctx, req)
   }
 
   const targets = countTargets(ctx, req.targetSelector)
@@ -95,6 +166,32 @@ function validarCampo(campo: 'prop' | 'value' | 'selector', texto: string): void
   }
 }
 
+/**
+ * Cria uma regra nova na posição padrão do nível 3: sem `@media`, no fim do
+ * bloco raiz; com `@media` já existente, no fim dele; sem esse `@media`
+ * ainda, `ensureMedia` cria o bloco na posição que respeita a convenção do
+ * arquivo. Compartilhada entre o nível 3 "puro" e o "só este" (nível 5) sem
+ * regra original pra ancorar — as duas situações são geometricamente a
+ * MESMA pergunta ("onde entra uma regra nova pra este seletor/media"), só
+ * que o nível 5 usa a classe modificadora como seletor em vez do original.
+ */
+function criarRegraNaPosicaoPadrao(
+  ed: Editor, ctx: DocContext, media: string | null, selector: string, prop: string, value: string,
+): void {
+  if (media === null) {
+    ed.addRuleTo(ctx.root, selector, { [prop]: value })
+    return
+  }
+  const existente = findMedia(ctx, media)
+  if (existente) {
+    ed.addRuleTo(existente, selector, { [prop]: value })
+    return
+  }
+  const parsed = parseMediaQuery(media)
+  if (!parsed) throw new Error(`media query não dimensional não recebe escrita automática: ${media}`)
+  ed.ensureMedia(parsed.px, parsed.kind, selector, { [prop]: value })
+}
+
 /** Aplica a decisão no Editor. Nunca escreve !important. */
 export function execute(ed: Editor, ctx: DocContext, req: PatchRequest, d: Decision): void {
   // Texto sai por um caminho totalmente separado do de estilo: não há
@@ -120,21 +217,38 @@ export function execute(ed: Editor, ctx: DocContext, req: PatchRequest, d: Decis
       ed.addDecl(d.rule, req.prop, req.value)
       return
 
-    case 'create-rule': {
-      if (d.media === null) {
-        // sem @media: cria a regra no fim do bloco raiz
-        ed.addRuleTo(ctx.root, req.selector, { [req.prop]: req.value })
-        return
-      }
-      const existente = findMedia(ctx, d.media)
-      if (existente) {
-        ed.addRuleTo(existente, req.selector, { [req.prop]: req.value })
-        return
-      }
-      const parsed = parseMediaQuery(d.media)
-      if (!parsed) throw new Error(`media query não dimensional não recebe escrita automática: ${d.media}`)
-      ed.ensureMedia(parsed.px, parsed.kind, req.selector, { [req.prop]: req.value })
+    case 'create-rule':
+      criarRegraNaPosicaoPadrao(ed, ctx, d.media, req.selector, req.prop, req.value)
       return
+
+    case 'only-this': {
+      // A classe só entra no HTML se ainda não estava lá — reaproveitar uma
+      // classe já existente (edição anterior no mesmo elemento) nunca deve
+      // reescrevê-la no atributo class uma segunda vez.
+      if (!d.classJaPresente) ed.addClassToElement(d.zkId, d.className)
+
+      const modifierSelector = `.${d.className}`
+      switch (d.action.kind) {
+        case 'set-value':
+          ed.setDeclValue(d.action.rule, req.prop, req.value)
+          return
+        case 'add-decl':
+          ed.addDecl(d.action.rule, req.prop, req.value)
+          return
+        case 'create-rule':
+          if (d.action.anchorRule) {
+            // Regra original existe: a modificadora entra logo DEPOIS dela —
+            // é isso que garante que ela vence a cascata (mesma
+            // especificidade, ordem de origem decide).
+            ed.insertRuleAfter(d.action.anchorRule, modifierSelector, { [req.prop]: req.value })
+          } else {
+            // Nenhuma regra original pra vencer: mesma posição padrão de
+            // qualquer regra nova (nível 3).
+            criarRegraNaPosicaoPadrao(ed, ctx, d.action.media, modifierSelector, req.prop, req.value)
+          }
+          return
+      }
+      break
     }
 
     case 'inline':
