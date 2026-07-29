@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { describe, it, expect } from 'vitest'
-import { resolveGoverning, specificityOf, activeMedia } from '../../src/client/cascade.js'
+import { resolveGoverning, specificityOf, activeMedia, applyWrittenValue } from '../../src/client/cascade.js'
 import type { StampedRule } from '../../src/server/stamp.js'
 
 const RULES: StampedRule[] = [
@@ -175,5 +175,71 @@ describe('activeMedia', () => {
     // prova que o comparador é consistente: mesmo conjunto, ordens diferentes, mesmo vencedor
     expect(resultadoA).toBe(resultadoB)
     expect(resultadoA).toBe('(max-width: 900px)')
+  })
+})
+
+describe('applyWrittenValue — C9, defeito 1 (acumulação)', () => {
+  it('atualiza o `value` da regra existente (nível 1/2: mesma regra, valor novo)', () => {
+    const rules: StampedRule[] = [
+      { selector: '.hero-title', media: null, props: ['font-size'], values: { 'font-size': 'clamp(2.6rem, 7vw, 5.4rem)' } },
+    ]
+    applyWrittenValue(rules, { selector: '.hero-title', media: null, prop: 'font-size', value: 'clamp(2.66rem, 7.162vw, 5.525rem)' })
+
+    expect(rules).toHaveLength(1)   // não duplicou a regra, só atualizou
+    expect(rules[0]?.values?.['font-size']).toBe('clamp(2.66rem, 7.162vw, 5.525rem)')
+  })
+
+  it('não mexe em OUTRAS propriedades da mesma regra', () => {
+    const rules: StampedRule[] = [
+      { selector: '.hero-title', media: null, props: ['font-size', 'color'], values: { 'font-size': '2rem', color: 'red' } },
+    ]
+    applyWrittenValue(rules, { selector: '.hero-title', media: null, prop: 'font-size', value: '2.1rem' })
+
+    expect(rules[0]?.values?.color).toBe('red')
+  })
+
+  it('cria uma entrada NOVA quando a regra ainda não existia em `rules` (nível 3: regra recém-criada)', () => {
+    const rules: StampedRule[] = []
+    applyWrittenValue(rules, { selector: '.novo-titulo', media: null, prop: 'font-size', value: '24px' })
+
+    expect(rules).toHaveLength(1)
+    expect(rules[0]).toMatchObject({ selector: '.novo-titulo', media: null, props: ['font-size'] })
+    expect(rules[0]?.values?.['font-size']).toBe('24px')
+  })
+
+  it('distingue regras do MESMO seletor em @media diferentes — não confunde uma com a outra', () => {
+    const rules: StampedRule[] = [
+      { selector: '.titulo', media: null, props: ['font-size'], values: { 'font-size': '4rem' } },
+      { selector: '.titulo', media: '(max-width: 600px)', props: ['font-size'], values: { 'font-size': '2rem' } },
+    ]
+    applyWrittenValue(rules, { selector: '.titulo', media: '(max-width: 600px)', prop: 'font-size', value: '2.2rem' })
+
+    expect(rules[0]?.values?.['font-size']).toBe('4rem')          // regra base intacta
+    expect(rules[1]?.values?.['font-size']).toBe('2.2rem')        // só o @media mudou
+  })
+
+  it('cria uma entrada nova pra classe modificadora do "só este" (nível 5) sem tocar na regra original', () => {
+    const rules: StampedRule[] = [
+      { selector: '.section-title', media: null, props: ['font-size'], values: { 'font-size': 'clamp(1.9rem, 4vw, 3.1rem)' } },
+    ]
+    applyWrittenValue(rules, { selector: '.section-title--zk2', media: null, prop: 'font-size', value: '4rem' })
+
+    expect(rules).toHaveLength(2)
+    expect(rules[0]?.values?.['font-size']).toBe('clamp(1.9rem, 4vw, 3.1rem)')   // original intocada
+    expect(rules[1]).toMatchObject({ selector: '.section-title--zk2', media: null })
+    expect(rules[1]?.values?.['font-size']).toBe('4rem')
+  })
+
+  // e se aplicar duas vezes seguidas na MESMA regra? — a segunda sobrescreve,
+  // não duplica nem soma
+  it('duas gravações seguidas na mesma regra: a segunda sobrescreve a primeira, sem duplicar', () => {
+    const rules: StampedRule[] = [
+      { selector: '.hero-title', media: null, props: ['font-size'], values: { 'font-size': '2rem' } },
+    ]
+    applyWrittenValue(rules, { selector: '.hero-title', media: null, prop: 'font-size', value: '2.1rem' })
+    applyWrittenValue(rules, { selector: '.hero-title', media: null, prop: 'font-size', value: '2.2rem' })
+
+    expect(rules).toHaveLength(1)
+    expect(rules[0]?.values?.['font-size']).toBe('2.2rem')
   })
 })

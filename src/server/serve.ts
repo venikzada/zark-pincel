@@ -139,6 +139,21 @@ export async function serve(opts: ServeOptions): Promise<PincelServer> {
         // Daqui pra baixo a edição JÁ ESTÁ NO DISCO: nada abaixo pode fazer
         // o cliente pensar que a edição falhou.
 
+        // C9 (defeito 1): o servidor sabe exatamente o que acabou de
+        // escrever — devolve isso pro cliente atualizar `__ZK_RULES`/o
+        // governante da seleção atual. Sem isto, o cliente reusa o valor
+        // declarado do CARREGAMENTO da página pra sempre, e o segundo A+/A-
+        // (ou seta) recalcula a partir dele em vez do que acabou de ser
+        // gravado — o ajuste converge pra um ponto fixo em vez de acumular.
+        // No "só este" (nível 5), a regra afetada é a classe MODIFICADORA
+        // nova (`.${d.className}`), não o seletor original — é nela que o
+        // cliente precisa passar a resolver nos passos seguintes.
+        let rule: { selector: string; media: string | null; value: string } | undefined
+        if (msg.req.kind === 'style') {
+          const selector = d.kind === 'only-this' ? `.${d.className}` : msg.req.selector
+          rule = { selector, media: msg.req.media, value: msg.req.value }
+        }
+
         let avisoGit: string | undefined
         if (usarGit) {
           try {
@@ -152,7 +167,7 @@ export async function serve(opts: ServeOptions): Promise<PincelServer> {
         }
 
         ctx = load(opts.file)
-        ws.send(JSON.stringify({ type: 'ok', sha, level: d.level, targets: d.targets, avisoGit }))
+        ws.send(JSON.stringify({ type: 'ok', sha, level: d.level, targets: d.targets, avisoGit, rule }))
       } catch (e) {
         if (e instanceof ShaConflictError) {
           ctx = load(opts.file)

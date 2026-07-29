@@ -1,6 +1,7 @@
 import type { DocContext } from './load.js'
 import type { Editor } from './apply.js'
-import { elementoPorZkId } from './zkid.js'
+import { elementoPorZkId, type NoDeTexto } from './zkid.js'
+import { sanitizeInlineHtml, TAGS_INLINE_PERMITIDAS } from '../shared/sanitize-html.js'
 
 /**
  * Escapa o que quebraria o markup. NÃO escapa aspas: o texto vai para
@@ -24,21 +25,45 @@ export function findTextRange(ctx: DocContext, zkId: number): [number, number] |
 }
 
 /**
- * Substitui o texto do elemento carimbado `zkId`. Recusa elementos que
- * contenham outros elementos — trocar o conteúdo ali apagaria a estrutura
- * que o autor escreveu (ex.: um `<strong>` dentro do parágrafo).
+ * Verdadeiro se algum descendente de `nos` é um elemento fora do allowlist de
+ * formatação inline (`TAGS_INLINE_PERMITIDAS`, compartilhado com o
+ * `podeEditarTexto` do cliente) — bloco, mídia, formulário, ou qualquer outra
+ * estrutura que a edição de texto destruiria. Nó de texto/comentário não
+ * conta; a checagem é recursiva porque um `<div>` alguns níveis abaixo de um
+ * `<em>` continua sendo estrutura que não pode ser apagada silenciosamente.
+ * Espelha `apenasInlinePermitido` de edit-text.ts — o servidor NUNCA confia
+ * cegamente que o cliente já recusou: se um cliente desatualizado (ou uma
+ * mensagem manual pelo WebSocket) tentar editar um elemento com bloco dentro,
+ * a recusa acontece aqui também.
+ */
+function contemEstruturaNaoInline(nos: NoDeTexto[] | undefined): boolean {
+  for (const n of nos ?? []) {
+    if (n.type !== 'tag' && n.type !== 'script' && n.type !== 'style') continue   // texto/comentário: não é estrutura
+    if (!TAGS_INLINE_PERMITIDAS.has((n.name ?? '').toLowerCase())) return true
+    if (contemEstruturaNaoInline(n.children)) return true
+  }
+  return false
+}
+
+/**
+ * Substitui o conteúdo do elemento carimbado `zkId`. Recusa elementos que
+ * contenham estrutura fora do allowlist inline — trocar o conteúdo ali
+ * apagaria estrutura que a edição não sabe reconstruir (ex.: um `<div>`
+ * dentro do parágrafo). Formatação inline simples (`<em>`, `<strong>`, ...)
+ * é permitida: `texto` chega como HTML (já saneado pelo cliente em
+ * `sanitizeInlineHtml`) e passa pela MESMA sanitização aqui de novo — o
+ * servidor nunca escreve em disco o que confiou cegamente vir da rede.
  */
 export function setText(ed: Editor, ctx: DocContext, zkId: number, texto: string): void {
   const el = elementoPorZkId(ctx, zkId)
   if (!el) throw new Error(`elemento ${zkId} não encontrado no arquivo`)
 
-  const temFilhoElemento = (el.childNodes ?? []).some(n => n.type === 'tag' || n.type === 'script')
-  if (temFilhoElemento) {
-    throw new Error('elemento tem filhos elementares — editar o texto apagaria a estrutura')
+  if (contemEstruturaNaoInline(el.childNodes)) {
+    throw new Error('elemento tem filhos que não são formatação inline permitida — editar o texto apagaria a estrutura')
   }
 
   const faixa = findTextRange(ctx, zkId)
   if (!faixa) throw new Error('elemento não tem tag de fechamento no arquivo')
 
-  ed.overwriteRange(faixa[0], faixa[1], escapeHtmlText(texto))
+  ed.overwriteRange(faixa[0], faixa[1], sanitizeInlineHtml(texto))
 }

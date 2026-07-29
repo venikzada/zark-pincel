@@ -95,3 +95,38 @@ export function resolveGoverning(
 
   return melhor
 }
+
+/**
+ * Atualiza `rules` (a MESMA referência que `__ZK_RULES` aponta, capturada
+ * uma vez no carregamento da página) com o valor que o servidor ACABOU de
+ * gravar. Sem isto, o segundo A+/A- (ou seta) recalcula a partir do valor
+ * ORIGINAL do carregamento, não do que acabou de ser escrito — o ajuste
+ * converge pra um ponto fixo em vez de acumular (C9, defeito 1: a mesma
+ * classe do bug do `sha` desatualizado já corrigido em bootstrap.ts, só que
+ * pra `__ZK_RULES` em vez do sha).
+ *
+ * Atualiza a entrada existente (mesmo par seletor+media) se houver — o caso
+ * normal (nível 1/2, edita a regra que já existia). Cria uma entrada nova
+ * quando a gravação criou uma regra que `rules` ainda não conhecia: nível 3
+ * (regra nova pro seletor original) ou nível 5 do "só este" (a classe
+ * modificadora nunca existiu em `rules` antes da primeira edição "só este").
+ * Mutação in-place de propósito — é a mesma referência que `resolveGoverning`
+ * vai ler da próxima vez que ALGUM elemento for selecionado.
+ */
+export function applyWrittenValue(
+  rules: StampedRule[],
+  written: { selector: string; media: string | null; prop: string; value: string },
+): void {
+  const existente = rules.find(r => r.selector === written.selector && r.media === written.media)
+  if (existente) {
+    existente.values = { ...existente.values, [written.prop]: written.value }
+    if (!existente.props.includes(written.prop)) existente.props = [...existente.props, written.prop]
+    return
+  }
+  rules.push({
+    selector: written.selector,
+    media: written.media,
+    props: [written.prop],
+    values: { [written.prop]: written.value },
+  })
+}

@@ -356,6 +356,126 @@ describe('defeito (b) — sha é atualizado a cada ok', () => {
   })
 })
 
+describe('C9, defeito 1 — o ajuste ACUMULA em vez de congelar', () => {
+  // A PROVA do defeito: em Chrome real, apertar ArrowUp seis vezes seguidas
+  // no `.hero h1` produzia 88.4px na primeira, depois VOLTAVA pra 88.352px
+  // e congelava ali — porque `govAtual`/`__ZK_RULES` nunca eram atualizados
+  // depois de um `ok`, e o próximo passo recalculava sempre a partir do
+  // valor declarado do CARREGAMENTO da página, não do que tinha acabado de
+  // ser escrito. Reverter o bloco `if (msg.rule)` em overlay.ts faz este
+  // teste falhar mostrando valores repetidos/decrescentes (falsificado
+  // manualmente — ver o relatório).
+  it('cinco cliques seguidos em A+ produzem cinco valores CRESCENTES e DISTINTOS', () => {
+    document.body.innerHTML = `<h1 data-zk-id="1" class="hero-title">Título</h1>`
+    const alvo = document.querySelector<HTMLElement>('.hero-title')!
+    alvo.style.fontSize = '100px'
+
+    definirGlobaisZk(
+      [{ selector: '.hero-title', media: null, props: ['font-size'], values: { 'font-size': '24px' } }],
+      'sha-inicial',
+    )
+    const { socket, receberDoServidor } = criarSocketFalso()
+    const { host, root } = montar({ criarSocket: () => socket })
+
+    document.elementFromPoint = () => alvo
+    clicarEm(document.body)
+
+    const valoresEnviados: string[] = []
+    for (let i = 0; i < 5; i++) {
+      document.elementFromPoint = () => host
+      clicarEm(root.getElementById('mais')!)
+      const enviado = mensagemEnviada(socket, i)
+      valoresEnviados.push(enviado.req.value)
+
+      // simula o servidor gravando com sucesso e ecoando a regra escrita —
+      // exatamente o que serve.ts real faz depois de escrever no disco
+      receberDoServidor({
+        type: 'ok', sha: `sha-${i}`, level: 1, targets: 1,
+        rule: { selector: '.hero-title', media: null, value: enviado.req.value },
+      })
+    }
+
+    expect(new Set(valoresEnviados).size).toBe(5)   // cinco DISTINTOS
+    const numeros = valoresEnviados.map(v => parseFloat(v))
+    for (let i = 1; i < numeros.length; i++) {
+      expect(numeros[i], `passo ${i} não é maior que o anterior: ${valoresEnviados.join(', ')}`)
+        .toBeGreaterThan(numeros[i - 1]!)
+    }
+    // declarado em px puro, computado sempre em sincronia (o feedback visual
+    // aplica o valor escrito a cada 'ok') — a acumulação é exata: +2px por
+    // passo, o PASSO_BASE definido em keyboard.ts.
+    expect(valoresEnviados).toEqual(['24.48px', '26.48px', '28.48px', '30.48px', '32.48px'])
+  })
+
+  it('acumulação também pelo TECLADO (ArrowUp), não só pelo botão A+', () => {
+    document.body.innerHTML = `<h1 data-zk-id="1" class="hero-title">Título</h1>`
+    const alvo = document.querySelector<HTMLElement>('.hero-title')!
+    alvo.style.fontSize = '100px'
+
+    definirGlobaisZk(
+      [{ selector: '.hero-title', media: null, props: ['font-size'], values: { 'font-size': '24px' } }],
+      'sha-inicial',
+    )
+    const { socket, receberDoServidor } = criarSocketFalso()
+    montar({ criarSocket: () => socket })
+
+    document.elementFromPoint = () => alvo
+    clicarEm(document.body)
+
+    const valores: string[] = []
+    for (let i = 0; i < 3; i++) {
+      teclar('ArrowUp')
+      const enviado = mensagemEnviada(socket, i)
+      valores.push(enviado.req.value)
+      receberDoServidor({
+        type: 'ok', sha: `sha-${i}`, level: 1, targets: 1,
+        rule: { selector: '.hero-title', media: null, value: enviado.req.value },
+      })
+    }
+
+    expect(valores).toEqual(['24.48px', '26.48px', '28.48px'])
+  })
+
+  it('"só este" (nível 5): depois de criar a classe modificadora, o passo seguinte ajusta ELA — não a regra base —, e o OUTRO elemento continua intacto', () => {
+    document.body.innerHTML = `
+      <div data-zk-id="1" class="card">a</div>
+      <div data-zk-id="2" class="card">b</div>`
+    const [c1, c2] = document.querySelectorAll<HTMLElement>('.card')
+    const { socket, receberDoServidor } = criarSocketFalso()
+    const { host, root } = montar({ criarSocket: () => socket })
+
+    document.elementFromPoint = () => c1!
+    clicarEm(document.body)
+    document.elementFromPoint = () => host
+    clicarEm(root.getElementById('mais')!)
+
+    receberDoServidor({ type: 'confirm', targets: 2, selector: '.card', level: 2 })
+    clicarEm(root.getElementById('so-este')!)
+
+    expect(socket.send).toHaveBeenCalledTimes(2)
+    const soEsteEnviado = mensagemEnviada(socket, 1)
+    expect(soEsteEnviado.onlyThis).toBe(true)
+
+    // servidor grava "só este": nasce a classe modificadora `.card--zk1`
+    receberDoServidor({
+      type: 'ok', sha: 'sha-novo', level: 5, targets: 1,
+      rule: { selector: '.card--zk1', media: null, value: soEsteEnviado.req.value },
+    })
+
+    // o passo SEGUINTE precisa mirar a classe MODIFICADORA — nunca mais
+    // voltar a mexer em '.card' (que ainda atinge os dois elementos)
+    clicarEm(root.getElementById('mais')!)
+    expect(socket.send).toHaveBeenCalledTimes(3)
+    const terceiroEnviado = mensagemEnviada(socket, 2)
+    expect(terceiroEnviado.req.selector).toBe('.card--zk1')
+    expect(terceiroEnviado.req.targetSelector).toBe('.card--zk1')
+    expect(terceiroEnviado.onlyThis).toBeUndefined()   // não é mais um "só este": já resolve direto na modificadora
+
+    // o OUTRO .card nunca recebeu feedback visual nenhum em nenhum dos passos
+    expect(c2!.style.fontSize).toBe('')
+  })
+})
+
 describe('defeito (c) — confirm mostra diálogo e não grava sozinho', () => {
   it('exibe a contagem de elementos atingidos e não reenvia nada até o usuário decidir', () => {
     document.body.innerHTML = `<div data-zk-id="1" class="card">a</div>`
@@ -817,7 +937,7 @@ describe('teclado — ArrowUp/ArrowDown ajustam o valor selecionado', () => {
     // ...depois entra em edição de texto (duplo-clique liga contenteditable no MESMO elemento)
     darDuploCliqueEm(document.body)
 
-    expect(alvo.getAttribute('contenteditable')).toBe('plaintext-only')
+    expect(alvo.getAttribute('contenteditable')).toBe('true')
 
     // a tecla chega com o alvo REAL sendo o próprio elemento em edição —
     // exatamente o cenário que `estaDigitando` existe para reconhecer
@@ -875,7 +995,7 @@ describe('duplo-clique — edição de texto no lugar', () => {
     document.elementFromPoint = () => alvo
     darDuploCliqueEm(document.body)
 
-    expect(alvo.getAttribute('contenteditable')).toBe('plaintext-only')
+    expect(alvo.getAttribute('contenteditable')).toBe('true')
 
     alvo.textContent = 'texto editado'
     alvo.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
@@ -886,8 +1006,11 @@ describe('duplo-clique — edição de texto no lugar', () => {
     expect(enviado.req).toEqual({ kind: 'text', zkId: 1, texto: 'texto editado' })
   })
 
-  it('duplo-clique num elemento com filho elementar mostra o motivo no painel e NÃO entra em edição', () => {
-    document.body.innerHTML = `<p data-zk-id="1" id="t">oi <b data-zk-id="2">forte</b></p>`
+  // C9 (defeito 2): <b> é formatação INLINE permitida agora (é assim que o
+  // itálico/negrito dos títulos da landing é feito) — a recusa continua
+  // existindo, só que pra estrutura de BLOCO (<div>), não pra <b>/<em>/...
+  it('duplo-clique num elemento com filho de BLOCO mostra o motivo no painel e NÃO entra em edição', () => {
+    document.body.innerHTML = `<p data-zk-id="1" id="t">oi <div data-zk-id="2">bloco</div></p>`
     const alvo = document.getElementById('t')!
     const { socket } = criarSocketFalso()
     const { root } = montar({ criarSocket: () => socket })
@@ -899,6 +1022,21 @@ describe('duplo-clique — edição de texto no lugar', () => {
     expect(socket.send).not.toHaveBeenCalled()
     const texto = root.querySelector('.painel')?.textContent ?? ''
     expect(texto).toMatch(/estrutura|filhos/i)
+  })
+
+  it('duplo-clique num elemento com <em> (o caso real dos títulos) entra em edição normalmente', () => {
+    document.body.innerHTML = `<h2 data-zk-id="1" id="t">Prompt genérico gera <em data-zk-id="2">foto genérica</em>.</h2>`
+    const alvo = document.getElementById('t')!
+    const { socket } = criarSocketFalso()
+    montar({ criarSocket: () => socket })
+
+    document.elementFromPoint = () => alvo
+    darDuploCliqueEm(document.body)
+
+    expect(alvo.getAttribute('contenteditable')).toBe('true')
+    expect(socket.send).not.toHaveBeenCalled()   // ainda não confirmou nada
+
+    alvo.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
   })
 
   it('duplo-clique não dispara a seleção normal (botões A+/A- não aparecem — o painel mostra o modo de edição)', () => {
@@ -929,7 +1067,7 @@ describe('duplo-clique — edição de texto no lugar', () => {
     document.elementFromPoint = () => meio
     darDuploCliqueEm(document.body)
 
-    expect(meio.getAttribute('contenteditable')).toBe('plaintext-only')
+    expect(meio.getAttribute('contenteditable')).toBe('true')
     expect(document.getElementById('p1')!.hasAttribute('contenteditable')).toBe(false)
     expect(document.getElementById('p3')!.hasAttribute('contenteditable')).toBe(false)
 

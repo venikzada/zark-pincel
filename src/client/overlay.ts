@@ -1,4 +1,4 @@
-import { activeMedia, resolveGoverning, type Governing } from './cascade.js'
+import { activeMedia, resolveGoverning, specificityOf, applyWrittenValue, type Governing } from './cascade.js'
 import { isStepAdjustable, scaleDeclaredValue, VALUE_NOT_ADJUSTABLE_MESSAGE } from './css-value.js'
 import { PASSO_BASE, deltaDaTecla, estaDigitando } from './keyboard.js'
 import { podeEditarTexto, iniciarEdicao } from './edit-text.js'
@@ -129,9 +129,22 @@ interface PatchEnvelope {
   onlyThis?: boolean
 }
 
+/**
+ * Regra que a gravação afetou, ecoada pelo servidor no `ok` de um patch de
+ * ESTILO — ausente pra patch de texto (não passa pela cascata CSS). É o que
+ * permite o cliente atualizar `__ZK_RULES`/o governante da seleção atual em
+ * vez de ficar preso pra sempre no valor do carregamento da página (C9,
+ * defeito 1 — ver comentário em `handleResponse`, caso 'ok').
+ */
+interface RegraEscrita {
+  selector: string
+  media: string | null
+  value: string
+}
+
 /** Respostas possíveis do servidor, na forma do protocolo descrito em serve.ts. */
 export type ServerMsg =
-  | { type: 'ok'; sha: string; level: number; targets: number; avisoGit?: string }
+  | { type: 'ok'; sha: string; level: number; targets: number; avisoGit?: string; rule?: RegraEscrita }
   | { type: 'confirm'; targets: number; selector: string; level: number }
   | { type: 'conflict' }
   | { type: 'error'; message: string }
@@ -142,6 +155,14 @@ export type ServerMsg =
  * confirmado via `typeof`/`null` que o valor é objeto — mesmo padrão do
  * `ehPatch` em serve.ts, no lado inverso do protocolo.
  */
+function ehRegraEscrita(v: unknown): v is RegraEscrita {
+  if (typeof v !== 'object' || v === null) return false
+  const r = v as Record<string, unknown>
+  return typeof r.selector === 'string'
+    && (r.media === null || typeof r.media === 'string')
+    && typeof r.value === 'string'
+}
+
 function ehRespostaServidor(v: unknown): v is ServerMsg {
   if (typeof v !== 'object' || v === null) return false
   const m = v as Record<string, unknown>
@@ -151,6 +172,7 @@ function ehRespostaServidor(v: unknown): v is ServerMsg {
         && typeof m.level === 'number'
         && typeof m.targets === 'number'
         && (m.avisoGit === undefined || typeof m.avisoGit === 'string')
+        && (m.rule === undefined || ehRegraEscrita(m.rule))
     case 'confirm':
       return typeof m.targets === 'number' && typeof m.selector === 'string' && typeof m.level === 'number'
     case 'conflict':
@@ -589,6 +611,28 @@ export function montarOverlay(root: ShadowRoot, enviar: (m: unknown) => void): O
             // carimba `body *`), não SVG — cast seguro para acessar .style.
             const comoHtml = alvoVisivel as HTMLElement
             comoHtml.style.setProperty(prop, value)
+          }
+
+          // C9 (defeito 1): o servidor ecoa a regra que ACABOU de escrever —
+          // sem isto, o próximo A+/A- (ou seta) recalcularia a partir do
+          // valor declarado do CARREGAMENTO da página (`govAtual`/`rules`
+          // nunca mudavam depois de uma gravação), convergindo pra um ponto
+          // fixo em vez de acumular. Atualiza tanto `rules` (pra qualquer
+          // seleção futura do mesmo elemento) quanto `govAtual` (pra
+          // continuar editável AGORA, sem precisar reselecionar).
+          //
+          // No "só este" (nível 5), `msg.rule.selector` é a classe
+          // MODIFICADORA nova, não o seletor original — trocar `govAtual`
+          // pra ela é o que faz o passo seguinte editar só este elemento,
+          // em vez de voltar a mexer na regra base.
+          if (msg.rule) {
+            applyWrittenValue(rules, { selector: msg.rule.selector, media: msg.rule.media, prop, value: msg.rule.value })
+            govAtual = {
+              selector: msg.rule.selector,
+              media: msg.rule.media,
+              specificity: specificityOf(msg.rule.selector),
+              value: msg.rule.value,
+            }
           }
         }
 

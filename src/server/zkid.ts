@@ -1,8 +1,17 @@
 import * as CSSselect from 'css-select'
 import type { DocContext } from './load.js'
 
-interface NoDeTexto {
+/**
+ * `name`/`children` são opcionais porque só nós de ELEMENTO (`type: 'tag'`,
+ * ou os tipos especiais `'script'`/`'style'` que o htmlparser2 dá às tags de
+ * mesmo nome) os têm de verdade — nó de texto/comentário não tem tag nem
+ * filhos. Exportado porque text.ts precisa andar nesta árvore pra decidir se
+ * a estrutura existente é só formatação inline permitida (C9, defeito 2).
+ */
+export interface NoDeTexto {
   type: string
+  name?: string
+  children?: NoDeTexto[]
   sourceCodeLocation?: { startOffset: number; endOffset: number }
 }
 

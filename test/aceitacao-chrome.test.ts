@@ -59,6 +59,36 @@ describe.skipIf(!chromePath)('aceitação em Chrome real (CDP) — painel, sele�
   // mascarar o erro real do teste.
   const limpeza: Array<() => void | Promise<void>> = []
 
+  /** Texto atual do painel do overlay (dentro do shadow root). */
+  const painelTexto = (): Promise<string> => evaluate<string>(cdp, `
+    (() => { const host = ${ACHAR_HOST}; return host && host.shadowRoot.querySelector('.painel').textContent; })()
+  `)
+
+  /**
+   * Espera uma gravação terminar olhando pros DOIS lados: o disco (o
+   * servidor escreve o arquivo) e o painel do overlay (o cliente processa o
+   * `ok` e re-renderiza a seleção com o novo estado — sha, `govAtual`).
+   * São dois caminhos independentes — o disco muda primeiro (o servidor
+   * escreve ANTES de responder pelo WebSocket), mas nada garante que o
+   * CLIENTE já processou a resposta só porque o disco já mudou. Sem esperar
+   * os dois, a PRÓXIMA ação que dependa do estado do cliente (o `sha` da
+   * sessão) pode disparar contra um cliente ainda desatualizado e virar
+   * `conflict` — não é o defeito sendo testado, é uma corrida do HARNESS de
+   * teste (diagnosticada durante C9: o painel mostrava "o arquivo mudou por
+   * fora — recarregue a página", ou seja, um `conflict` genuíno por causa
+   * da corrida, não do produto).
+   */
+  const esperarGravacaoConfirmada = async (antesDisco: string, antesPainel: string, mensagem: string): Promise<string> =>
+    waitFor(
+      async () => {
+        const atual = readFileSync(file, 'utf8')
+        if (atual === antesDisco) return null
+        const painelAtual = await painelTexto()
+        return painelAtual !== antesPainel ? atual : null
+      },
+      { message: mensagem },
+    )
+
   beforeAll(async () => {
     if (!chromePath) return   // describe.skipIf já pulou a suíte; nada a montar
 
@@ -168,15 +198,12 @@ describe.skipIf(!chromePath)('aceitação em Chrome real (CDP) — painel, sele�
 
     // ── 3. escrita ponta a ponta: clicar A+ muda o arquivo em disco ────────
     const antesNoDisco = readFileSync(file, 'utf8')
+    const antesNoPainel = await painelTexto()
 
     await clickAt(cdp, sondaBotao.x, sondaBotao.y)
 
-    const depoisNoDisco = await waitFor(
-      () => {
-        const atual = readFileSync(file, 'utf8')
-        return atual !== antesNoDisco ? atual : null
-      },
-      { message: 'o arquivo em disco nunca mudou depois do clique em A+' },
+    const depoisNoDisco = await esperarGravacaoConfirmada(
+      antesNoDisco, antesNoPainel, 'o arquivo em disco nunca mudou depois do clique em A+',
     )
 
     // a linha alterada é a esperada: só a declaração de font-size do .hero h1
@@ -243,15 +270,12 @@ describe.skipIf(!chromePath)('aceitação em Chrome real (CDP) — painel, sele�
     )
 
     const antesNoDisco = readFileSync(file, 'utf8')
+    const antesNoPainel = await painelTexto()
 
     await pressKey(cdp, 'ArrowUp')
 
-    const depoisNoDisco = await waitFor(
-      () => {
-        const atual = readFileSync(file, 'utf8')
-        return atual !== antesNoDisco ? atual : null
-      },
-      { message: 'o arquivo em disco nunca mudou depois do ArrowUp — a tecla não chegou a gravar nada' },
+    const depoisNoDisco = await esperarGravacaoConfirmada(
+      antesNoDisco, antesNoPainel, 'o arquivo em disco nunca mudou depois do ArrowUp — a tecla não chegou a gravar nada',
     )
 
     // é uma escrita cirúrgica de estilo: só a linha de font-size mudou, nada
@@ -259,6 +283,78 @@ describe.skipIf(!chromePath)('aceitação em Chrome real (CDP) — painel, sele�
     expect(depoisNoDisco).not.toBe(antesNoDisco)
     expect(depoisNoDisco).not.toContain('data-zk-id')
     expect(depoisNoDisco).not.toContain('__ZK_RULES')
+  }, 20_000)
+
+  it('C9 (defeito 1): três ArrowUp seguidos no .hero h1 gravam três valores DISTINTOS e CRESCENTES — o ajuste acumula, não congela', async () => {
+    // A prova do defeito relatado por CDP: seis ArrowUp seguidos produziam
+    // 88.4px na primeira, depois VOLTAVAM pra 88.352px e CONGELAVAM ali —
+    // porque `govAtual`/`__ZK_RULES` nunca eram atualizados depois de um
+    // `ok`, e o passo seguinte recalculava sempre a partir do valor
+    // declarado do CARREGAMENTO da página. Este teste prova a acumulação em
+    // Chrome REAL (não só na simulação de bootstrap.test.ts).
+    //
+    // O teste anterior (A+ no botão) já mudou o font-size de `.hero h1` —
+    // espera o layout assentar (mesma checagem de scrollIntoViewAndSettle,
+    // mesmo sem precisar rolar) antes de calcular o ponto de clique, senão a
+    // medição do retângulo pode correr antes do reflow terminar.
+    await scrollIntoViewAndSettle(cdp, '.hero h1')
+
+    const ponto = await evaluate<{ x: number; y: number } | null>(cdp, RETANGULO_DE('.hero h1'))
+    expect(ponto, 'não achei .hero h1 na página servida').not.toBeNull()
+    if (!ponto) return
+
+    await clickAt(cdp, ponto.x, ponto.y)
+
+    await waitFor(
+      () => evaluate<boolean>(cdp, `
+        (() => {
+          const host = ${ACHAR_HOST};
+          const painel = host && host.shadowRoot.querySelector('.painel');
+          return !!(painel && painel.textContent.includes('.hero h1'));
+        })()
+      `),
+      { message: 'o painel nunca mostrou a seleção de .hero h1' },
+    )
+
+    /** Lê o font-size ATUAL da regra base `.hero h1` (sem @media) direto do disco. */
+    const lerFontSizeDoHeroH1 = (): string => {
+      const ctx = index(readFileSync(file, 'utf8'))
+      let valor: string | undefined
+      ctx.root.walkRules(r => {
+        if (r.selector === '.hero h1' && mediaOf(r) === null) {
+          const decl = r.nodes.find((n): n is Declaration => n.type === 'decl' && n.prop === 'font-size')
+          valor = decl?.value
+        }
+      })
+      if (!valor) throw new Error('font-size de .hero h1 não encontrado no disco')
+      return valor
+    }
+
+    const valores: string[] = []
+    for (let i = 0; i < 3; i++) {
+      const antes = readFileSync(file, 'utf8')
+      const painelAntes = await painelTexto()
+      await pressKey(cdp, 'ArrowUp')
+      await esperarGravacaoConfirmada(antes, painelAntes, `o arquivo em disco (ou o painel) não mudou no ArrowUp #${i + 1}`)
+      valores.push(lerFontSizeDoHeroH1())
+    }
+
+    // três valores DISTINTOS — é o que hoje falharia no segundo passo
+    // (voltava e congelava, ver diagnóstico acima)
+    expect(new Set(valores).size, `valores repetidos: ${valores.join(' | ')}`).toBe(3)
+
+    // e CRESCENTES nos três números do clamp (rem, vw, rem) — "acumula em
+    // vez de congela" significa que NENHUM dos três nunca regride
+    const numeros = valores.map(v => {
+      const m = /^clamp\((-?[\d.]+)rem, (-?[\d.]+)vw, (-?[\d.]+)rem\)$/.exec(v)
+      if (!m) throw new Error(`valor não é um clamp reconhecível: ${v}`)
+      return [Number(m[1]), Number(m[2]), Number(m[3])] as const
+    })
+    for (let i = 1; i < numeros.length; i++) {
+      expect(numeros[i]![0], `1º número (rem) não cresceu: ${valores.join(' | ')}`).toBeGreaterThan(numeros[i - 1]![0])
+      expect(numeros[i]![1], `2º número (vw) não cresceu: ${valores.join(' | ')}`).toBeGreaterThan(numeros[i - 1]![1])
+      expect(numeros[i]![2], `3º número (rem) não cresceu: ${valores.join(' | ')}`).toBeGreaterThan(numeros[i - 1]![2])
+    }
   }, 20_000)
 
   it('diálogo de N elementos: clicar num .section-title (a landing tem 4), ArrowUp, escolher "só este" — só ESSE título muda no disco', async () => {
@@ -327,14 +423,11 @@ describe.skipIf(!chromePath)('aceitação em Chrome real (CDP) — painel, sele�
     expect(sondaSoEste, 'botão "só este" não foi encontrado no shadow root').not.toBeNull()
     if (!sondaSoEste) return
 
+    const antesNoPainel = await painelTexto()
     await clickAt(cdp, sondaSoEste.x, sondaSoEste.y)
 
-    const depoisNoDisco = await waitFor(
-      () => {
-        const atual = readFileSync(file, 'utf8')
-        return atual !== antesNoDisco ? atual : null
-      },
-      { message: 'o arquivo em disco nunca mudou depois de escolher "só este"' },
+    const depoisNoDisco = await esperarGravacaoConfirmada(
+      antesNoDisco, antesNoPainel, 'o arquivo em disco nunca mudou depois de escolher "só este"',
     )
 
     // só UM dos 4 títulos ganhou a classe modificadora — os outros 3
@@ -378,7 +471,7 @@ describe.skipIf(!chromePath)('aceitação em Chrome real (CDP) — painel, sele�
       () => evaluate<boolean>(cdp, `
         (() => {
           const el = document.querySelector('#problema .eyebrow');
-          return !!el && el.getAttribute('contenteditable') === 'plaintext-only';
+          return !!el && el.getAttribute('contenteditable') === 'true';
         })()
       `),
       { message: 'o elemento nunca entrou em modo de edição (contenteditable) depois do duplo-clique' },
@@ -401,14 +494,25 @@ describe.skipIf(!chromePath)('aceitação em Chrome real (CDP) — painel, sele�
     expect(antesNoDisco).not.toContain('TEXTO NOVO DO TESTE DE ACEITAÇÃO')
 
     await insertText(cdp, 'TEXTO NOVO DO TESTE DE ACEITAÇÃO')
+    // Espera o DOM realmente refletir o texto inserido antes do Enter —
+    // sem isto, `Input.insertText` (CDP) e o `Enter` seguinte podiam correr
+    // de perto demais, e o Enter disparava sobre o innerHTML ainda ANTIGO
+    // (flakiness observada e diagnosticada em C9 — ver o mesmo padrão logo
+    // abaixo, no teste do .section-title).
+    await waitFor(
+      () => evaluate<boolean>(cdp, `
+        (() => {
+          const el = document.querySelector('#problema .eyebrow');
+          return !!el && el.textContent.includes('TEXTO NOVO DO TESTE DE ACEITAÇÃO');
+        })()
+      `),
+      { message: 'o texto inserido nunca apareceu no DOM antes do Enter' },
+    )
+    const antesNoPainel = await painelTexto()
     await pressKey(cdp, 'Enter')
 
-    const depoisNoDisco = await waitFor(
-      () => {
-        const atual = readFileSync(file, 'utf8')
-        return atual.includes('TEXTO NOVO DO TESTE DE ACEITAÇÃO') ? atual : null
-      },
-      { message: 'o arquivo em disco nunca recebeu o texto novo depois do Enter' },
+    const depoisNoDisco = await esperarGravacaoConfirmada(
+      antesNoDisco, antesNoPainel, 'o arquivo em disco nunca recebeu o texto novo depois do Enter',
     )
 
     expect(depoisNoDisco).toContain('<div class="eyebrow reveal">TEXTO NOVO DO TESTE DE ACEITAÇÃO</div>')
@@ -416,6 +520,83 @@ describe.skipIf(!chromePath)('aceitação em Chrome real (CDP) — painel, sele�
     // TEMPORÁRIO de edição — nunca pode vazar pro arquivo em disco
     expect(depoisNoDisco).not.toContain('contenteditable')
     expect(depoisNoDisco).not.toContain('data-zk-id')
+  }, 20_000)
+
+  it('C9 (defeito 2): duplo-clique num .section-title, editar só o texto de FORA do <em>, Enter — a frase muda no disco E o <em> continua lá', async () => {
+    // #como-funciona .section-title: "Da referência ao prompt em
+    // <em>quatro passos</em>." — exatamente o caso que a guarda antiga
+    // bloqueava (qualquer filho elementar recusava a edição). Fica abaixo
+    // da dobra — mesma rolagem que o teste do eyebrow já precisa.
+    await scrollIntoViewAndSettle(cdp, '#como-funciona .section-title')
+
+    const ponto = await evaluate<{ x: number; y: number } | null>(cdp, RETANGULO_DE('#como-funciona .section-title'))
+    expect(ponto, 'não achei #como-funciona .section-title na página servida').not.toBeNull()
+    if (!ponto) return
+
+    await dblClickAt(cdp, ponto.x, ponto.y)
+
+    await waitFor(
+      () => evaluate<boolean>(cdp, `
+        (() => {
+          const el = document.querySelector('#como-funciona .section-title');
+          return !!el && el.getAttribute('contenteditable') === 'true';
+        })()
+      `),
+      { message: 'o título nunca entrou em modo de edição (contenteditable) depois do duplo-clique — a guarda antiga recusava qualquer filho elementar, inclusive <em>' },
+    )
+
+    // caret colado no INÍCIO do elemento (antes de "Da referência..."),
+    // sem selecionar nada — insertText aqui PREPENDE, nunca toca no <em>
+    // que vem depois na mesma frase.
+    await evaluate(cdp, `
+      (() => {
+        const el = document.querySelector('#como-funciona .section-title');
+        const range = document.createRange();
+        range.setStart(el.firstChild, 0);
+        range.collapse(true);
+        const sel = window.getSelection();
+        sel.removeAllRanges();
+        sel.addRange(range);
+      })()
+    `)
+
+    const antesNoDisco = readFileSync(file, 'utf8')
+    expect(antesNoDisco).not.toContain('NOVA FRASE DO TESTE')
+    expect(antesNoDisco).toContain('<em>quatro passos</em>')
+
+    await insertText(cdp, 'NOVA FRASE DO TESTE — ')
+    // Espera o DOM realmente refletir o texto inserido antes do Enter — sem
+    // isto, `Input.insertText` (CDP) e o `Enter` seguinte corriam de perto
+    // demais, e o Enter podia disparar sobre o innerHTML ainda ANTIGO (o
+    // confirmado saía sem a frase nova, e o waitFor seguinte nunca via a
+    // frase no disco).
+    await waitFor(
+      () => evaluate<boolean>(cdp, `
+        (() => {
+          const el = document.querySelector('#como-funciona .section-title');
+          return !!el && el.textContent.includes('NOVA FRASE DO TESTE');
+        })()
+      `),
+      { message: 'o texto inserido nunca apareceu no DOM antes do Enter' },
+    )
+    const antesNoPainel = await painelTexto()
+    await pressKey(cdp, 'Enter')
+
+    const depoisNoDisco = await esperarGravacaoConfirmada(
+      antesNoDisco, antesNoPainel, 'o arquivo em disco nunca recebeu a frase nova depois do Enter',
+    )
+
+    // a frase mudou...
+    expect(depoisNoDisco).toContain('NOVA FRASE DO TESTE — Da referência ao prompt em')
+    // ...E o <em> continua EXATAMENTE como estava — a estrutura sobreviveu
+    expect(depoisNoDisco).toContain('<em>quatro passos</em>')
+    // contenteditable é só estado temporário — nunca vaza pro arquivo
+    expect(depoisNoDisco).not.toContain('contenteditable')
+    expect(depoisNoDisco).not.toContain('data-zk-id')
+
+    // CSS/HTML continuam reparseáveis — index() já roda postcss.parse por
+    // dentro; se algo tivesse ficado malformado, esta linha já teria lançado.
+    index(depoisNoDisco)
   }, 20_000)
 })
 

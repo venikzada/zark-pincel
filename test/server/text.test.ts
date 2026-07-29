@@ -47,6 +47,50 @@ describe('setText', () => {
     reparse(out)
   })
 
+  // C9 (defeito 2): <strong>/<em>/... são formatação INLINE permitida — o
+  // servidor sanitiza (allowlist), não escapa tudo cru. A regra antiga
+  // ("qualquer filho elementar recusa") bloqueava exatamente o <em> que os
+  // títulos da landing usam pra fazer o itálico laranja.
+  it('preserva <strong> (formatação inline permitida) em vez de recusar', () => {
+    const ctx = doc(`<p>oi <strong>forte</strong></p>`)
+    const ed = new Editor(ctx)
+    setText(ed, ctx, 0, 'novo <strong>forte</strong>')
+    const out = ed.toString()
+
+    expect(out).toContain('<p>novo <strong>forte</strong></p>')
+    reparse(out)
+  })
+
+  it('recusa elemento com filho de BLOCO (<div>), em vez de destruí-lo', () => {
+    // outer <div> (não <p>): <div> dentro de <p> faz o parser HTML5 real
+    // fechar o <p> automaticamente ANTES do <div> (elemento de bloco não é
+    // filho válido de <p>) — usar <div> como container evita esse
+    // auto-fechamento e testa exatamente a recusa que queremos.
+    const ctx = doc(`<div>oi <div>bloco</div></div>`)
+    const ed = new Editor(ctx)
+    expect(() => setText(ed, ctx, 0, 'novo')).toThrow(/filhos/)
+  })
+
+  it('recusa elemento com <img>', () => {
+    const ctx = doc(`<p>oi <img src="x.png"></p>`)
+    const ed = new Editor(ctx)
+    expect(() => setText(ed, ctx, 0, 'novo')).toThrow(/filhos/)
+  })
+
+  // o servidor nunca confia cegamente no que chega pela rede: mesmo que o
+  // cliente já devesse ter saneado, um <script> colado ainda vira texto
+  // escapado aqui, nunca uma tag real gravada no arquivo.
+  it('sanitiza <script> vindo no texto (defesa em profundidade, não só o cliente)', () => {
+    const ctx = doc(`<p>oi</p>`)
+    const ed = new Editor(ctx)
+    setText(ed, ctx, 0, 'oi <script>alert(1)</script>')
+    const out = ed.toString()
+
+    expect(out).not.toContain('<script>')
+    expect(out).toContain('&lt;script&gt;')
+    reparse(out)
+  })
+
   it('funciona quando há VÁRIOS elementos irmãos — não troca o errado', () => {
     const ctx = doc(`<p>um</p><p>dois</p><p>três</p>`)
     const ed = new Editor(ctx)
@@ -72,12 +116,6 @@ describe('setText', () => {
     expect(out).toContain('<p>último</p>')
     expect(out).not.toContain('meio</p>')   // o texto velho do meio sumiu
     reparse(out)
-  })
-
-  it('recusa elemento com filhos elementares, em vez de destruí-los', () => {
-    const ctx = doc(`<p>oi <strong>forte</strong></p>`)
-    const ed = new Editor(ctx)
-    expect(() => setText(ed, ctx, 0, 'novo')).toThrow(/filhos/)
   })
 
   it('aceita elemento vazio', () => {

@@ -57,6 +57,70 @@ describe('serve', () => {
     ws.close()
   })
 
+  // C9 (defeito 1): o `ok` ecoa a regra que ACABOU de escrever — é o que
+  // permite o cliente atualizar `__ZK_RULES`/o governante da seleção em vez
+  // de ficar preso no valor do carregamento da página (ver
+  // c9-acumulacao-e-texto-rico-report.md). Sem este campo, o segundo A+/A-
+  // reconstrói o valor a partir do declarado ORIGINAL, e o ajuste converge
+  // pra um ponto fixo em vez de acumular.
+  it('o `ok` de nível 1 (set-value) ecoa a regra/valor que acabou de gravar', async () => {
+    const ws = await conectar()
+    const sha = JSON.parse(await (await fetch(`http://localhost:${server.port}/__zk/state`)).text()).sha
+
+    const r = await trocar(ws, {
+      type: 'patch', sha,
+      req: { kind: 'style', selector: '.titulo', prop: 'font-size', value: '34px', media: null, targetSelector: '.titulo', zkId: 0 },
+    })
+
+    expect(r.rule).toEqual({ selector: '.titulo', media: null, value: '34px' })
+    ws.close()
+  })
+
+  it('o `ok` de nível 3 (create-rule) ecoa o seletor ORIGINAL — a regra nasceu ali, não existia antes', async () => {
+    const ws = await conectar()
+    const sha = JSON.parse(await (await fetch(`http://localhost:${server.port}/__zk/state`)).text()).sha
+
+    // minimo.html não tem regra nenhuma pro seletor bruto `h1` (só `.titulo`,
+    // a classe) — decide() cai em nível 3 (cria a regra do zero).
+    const r = await trocar(ws, {
+      type: 'patch', sha,
+      req: { kind: 'style', selector: 'h1', prop: 'font-weight', value: '700', media: null, targetSelector: 'h1', zkId: 0 },
+    })
+
+    expect(r.type).toBe('ok')
+    expect(r.level).toBe(3)
+    expect(r.rule).toEqual({ selector: 'h1', media: null, value: '700' })
+    ws.close()
+  })
+
+  it('o `ok` de nível 5 ("só este") ecoa a classe MODIFICADORA, não o seletor original', async () => {
+    const ws = await conectar()
+    const sha = JSON.parse(await (await fetch(`http://localhost:${server.port}/__zk/state`)).text()).sha
+
+    const r = await trocar(ws, {
+      type: 'patch', sha, onlyThis: true,
+      req: { kind: 'style', selector: '.card', prop: 'opacity', value: '0.5', media: null, targetSelector: '.card', zkId: 3 },
+    })
+
+    expect(r.type).toBe('ok')
+    expect(r.rule).toEqual({ selector: '.card--zk3', media: null, value: '0.5' })
+    ws.close()
+  })
+
+  it('o `ok` de um patch de TEXTO não vem com `rule` (não passa pela cascata CSS)', async () => {
+    const ws = await conectar()
+    const sha = JSON.parse(await (await fetch(`http://localhost:${server.port}/__zk/state`)).text()).sha
+
+    const r = await trocar(ws, {
+      type: 'patch', sha,
+      req: { kind: 'text', zkId: 0, texto: 'Olá de novo' },
+    })
+
+    expect(r.type).toBe('ok')
+    expect(r.rule).toBeUndefined()
+    ws.close()
+  })
+
   it('pede confirmação quando a regra atinge mais de um elemento', async () => {
     const ws = await conectar()
     const sha = JSON.parse(await (await fetch(`http://localhost:${server.port}/__zk/state`)).text()).sha
