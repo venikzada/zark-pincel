@@ -28,10 +28,33 @@ export function iniciarEdicao(el: HTMLElement, aoConfirmar: (texto: string) => v
   el.setAttribute('contenteditable', 'plaintext-only')
   el.focus()
 
+  // Guardas de reentrância — necessárias porque `encerrar` tem vários
+  // caminhos de entrada (Enter, Escape, blur, e o retorno da própria função
+  // chamado de fora pelo overlay a qualquer momento) e, num browser real,
+  // `el.removeAttribute('contenteditable')` dispara `blur` SINCRONAMENTE:
+  // sem a guarda, o `blur` reentra em `encerrar`/`aoConfirmar` no meio da
+  // própria execução de `encerrar`, e quem chamou originalmente ainda
+  // completa o próprio envio ao voltar — dois `aoConfirmar` pro mesmo texto,
+  // o segundo com o `sha` do arquivo já desatualizado.
+  let encerrado = false
+  let confirmado = false
+
+  const confirmarUmaVez = (texto: string): void => {
+    if (confirmado) return
+    confirmado = true
+    aoConfirmar(texto)
+  }
+
   const encerrar = (): void => {
-    el.removeAttribute('contenteditable')
+    if (encerrado) return
+    encerrado = true
+    // tira os listeners ANTES de mexer no atributo: `removeAttribute`
+    // dispara `blur` na hora, e se o listener de blur ainda estivesse vivo
+    // nesse instante ele reentraria aqui — a ordem importa mais que a
+    // guarda em si, ambas as proteções são necessárias.
     el.removeEventListener('keydown', naTecla)
     el.removeEventListener('blur', noBlur)
+    el.removeAttribute('contenteditable')
   }
 
   const naTecla = (e: KeyboardEvent): void => {
@@ -40,7 +63,7 @@ export function iniciarEdicao(el: HTMLElement, aoConfirmar: (texto: string) => v
       e.stopPropagation()
       const texto = el.textContent ?? ''
       encerrar()
-      if (texto !== original) aoConfirmar(texto)
+      if (texto !== original) confirmarUmaVez(texto)
       return
     }
     if (e.key === 'Escape') {
@@ -54,7 +77,7 @@ export function iniciarEdicao(el: HTMLElement, aoConfirmar: (texto: string) => v
   const noBlur = (): void => {
     const texto = el.textContent ?? ''
     encerrar()
-    if (texto !== original) aoConfirmar(texto)
+    if (texto !== original) confirmarUmaVez(texto)
   }
 
   el.addEventListener('keydown', naTecla)

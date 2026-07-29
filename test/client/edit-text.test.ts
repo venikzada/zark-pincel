@@ -111,4 +111,119 @@ describe('iniciarEdicao', () => {
     el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
     expect(aoConfirmar).not.toHaveBeenCalled()
   })
+
+  // ── reentrância: bug C7 (envio duplo) ────────────────────────────────────
+  //
+  // happy-dom NÃO dispara `blur` sincronamente quando `removeAttribute`
+  // remove `contenteditable` — um Chrome real dispara. É exatamente essa
+  // diferença que escondia o bug: no Chrome real, `encerrar()` (na ordem
+  // antiga, `removeAttribute` antes de tirar os listeners) disparava `blur`
+  // NO MEIO da própria execução, o listener de blur ainda estava vivo,
+  // `noBlur` rodava por inteiro (inclusive chamando `aoConfirmar`), e depois
+  // o `naTecla` original ainda chamava `aoConfirmar` de novo — dois envios,
+  // o segundo com o `sha` velho, virando `conflict` no servidor.
+  //
+  // Os testes abaixo simulam esse `blur` síncrono manualmente, envelopando
+  // `removeAttribute` pra disparar o evento de verdade — reproduz fielmente
+  // o comportamento do Chrome real sem precisar de CDP.
+  describe('reentrância (blur síncrono dentro de removeAttribute, como no Chrome real)', () => {
+    /** Faz `el.removeAttribute('contenteditable')` disparar `blur` SINCRONAMENTE, como um browser real faz ao perder a editabilidade. */
+    function simularBlurSincrono(el: HTMLElement): void {
+      const removerOriginal = el.removeAttribute.bind(el)
+      el.removeAttribute = (nome: string): void => {
+        removerOriginal(nome)
+        if (nome === 'contenteditable') el.dispatchEvent(new FocusEvent('blur'))
+      }
+    }
+
+    it('Enter com blur reentrante: aoConfirmar é chamado EXATAMENTE 1 vez', () => {
+      document.body.innerHTML = `<p id="a" data-zk-id="0">antes</p>`
+      const el = document.getElementById('a') as HTMLElement
+      const aoConfirmar = vi.fn()
+      iniciarEdicao(el, aoConfirmar)
+      simularBlurSincrono(el)
+
+      el.textContent = 'texto novo via enter reentrante'
+      el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+
+      expect(aoConfirmar).toHaveBeenCalledTimes(1)
+      expect(aoConfirmar).toHaveBeenCalledWith('texto novo via enter reentrante')
+    })
+
+    it('Enter puro (sem reentrância): 1 chamada', () => {
+      document.body.innerHTML = `<p id="a" data-zk-id="0">antes</p>`
+      const el = document.getElementById('a') as HTMLElement
+      const aoConfirmar = vi.fn()
+      iniciarEdicao(el, aoConfirmar)
+
+      el.textContent = 'depois'
+      el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+
+      expect(aoConfirmar).toHaveBeenCalledTimes(1)
+    })
+
+    it('blur sem Enter: 1 chamada', () => {
+      document.body.innerHTML = `<p id="a" data-zk-id="0">antes</p>`
+      const el = document.getElementById('a') as HTMLElement
+      const aoConfirmar = vi.fn()
+      iniciarEdicao(el, aoConfirmar)
+
+      el.textContent = 'editado no blur'
+      el.dispatchEvent(new FocusEvent('blur'))
+
+      expect(aoConfirmar).toHaveBeenCalledTimes(1)
+    })
+
+    it('Escape: 0 chamadas', () => {
+      document.body.innerHTML = `<p id="a" data-zk-id="0">antes</p>`
+      const el = document.getElementById('a') as HTMLElement
+      const aoConfirmar = vi.fn()
+      iniciarEdicao(el, aoConfirmar)
+
+      el.textContent = 'rascunho'
+      el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+
+      expect(aoConfirmar).toHaveBeenCalledTimes(0)
+    })
+
+    it('encerrar() externo chamado depois do Enter: ainda 1 chamada no total', () => {
+      document.body.innerHTML = `<p id="a" data-zk-id="0">antes</p>`
+      const el = document.getElementById('a') as HTMLElement
+      const aoConfirmar = vi.fn()
+      const encerrar = iniciarEdicao(el, aoConfirmar)
+
+      el.textContent = 'depois'
+      el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+      // o overlay pode chamar o `encerrar` devolvido a qualquer momento,
+      // inclusive depois que a edição já terminou sozinha (Enter já rodou)
+      encerrar()
+
+      expect(aoConfirmar).toHaveBeenCalledTimes(1)
+    })
+
+    it('idempotência: chamar encerrar() duas vezes seguidas não estoura e não confirma de novo', () => {
+      document.body.innerHTML = `<p id="a" data-zk-id="0">antes</p>`
+      const el = document.getElementById('a') as HTMLElement
+      const aoConfirmar = vi.fn()
+      const encerrar = iniciarEdicao(el, aoConfirmar)
+
+      expect(() => {
+        encerrar()
+        encerrar()
+      }).not.toThrow()
+      expect(aoConfirmar).not.toHaveBeenCalled()
+      expect(el.hasAttribute('contenteditable')).toBe(false)
+    })
+
+    it('contenteditable não sobrevive ao Enter (nem mesmo com blur reentrante)', () => {
+      document.body.innerHTML = `<p id="a" data-zk-id="0">antes</p>`
+      const el = document.getElementById('a') as HTMLElement
+      iniciarEdicao(el, () => {})
+      simularBlurSincrono(el)
+
+      el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+
+      expect(el.hasAttribute('contenteditable')).toBe(false)
+    })
+  })
 })
