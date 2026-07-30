@@ -955,6 +955,62 @@ describe.skipIf(!chromePath)('aceitação em Chrome real (CDP) — painel, sele�
       expect(pendentes).toContain('pedido no card B')
       expect(pendentes).toContain('pedido no card D')
     }, 20_000)
+
+    /**
+     * O defeito original (ver handoff-fonte-report.md): editar o estilo de
+     * um elemento faz `overlay.ts` aplicar um PREVIEW via
+     * `style.setProperty` diretamente no elemento (feedback visual — nunca
+     * escrito no arquivo). Este teste edita o estilo de `.hero-sub` de
+     * verdade (ArrowUp, gravação confirmada em disco E o preview aplicado no
+     * DOM), e SÓ DEPOIS pede o handoff pro MESMO elemento — provando, em
+     * Chrome real, que o JSON gravado não carrega nem o `data-zk-id` do
+     * carimbo nem o `style="…"` do preview que está, nesse momento, de fato
+     * no DOM da página.
+     */
+    it('elemento com estilo editado (preview ativo no DOM): o JSON do handoff não tem data-zk-id nem o style do preview', async () => {
+      // testes anteriores (cards, plural) rolaram a página pra baixo — sem
+      // rolar de volta, .hero-sub pode estar fora do viewport e o clique
+      // (ou a leitura do retângulo) mira em coordenada errada/negativa.
+      await scrollIntoViewAndSettle(cdp, '.hero-sub')
+      const ponto = await evaluate<{ x: number; y: number } | null>(cdp, RETANGULO_DE('.hero-sub'))
+      expect(ponto, 'não achei .hero-sub na página servida').not.toBeNull()
+      if (!ponto) return
+
+      await clickAt(cdp, ponto.x, ponto.y)
+      await waitFor(
+        () => evaluate<boolean>(cdp, `
+          (() => {
+            const host = ${ACHAR_HOST};
+            const painel = host && host.shadowRoot.querySelector('.painel');
+            return !!(painel && painel.textContent.includes('.hero-sub'));
+          })()
+        `),
+        { message: 'o painel nunca mostrou a seleção de .hero-sub' },
+      )
+
+      const antesNoDisco = readFileSync(file, 'utf8')
+      const antesNoPainel = await painelTexto()
+      await pressKey(cdp, 'ArrowUp')
+      await esperarGravacaoConfirmada(
+        antesNoDisco, antesNoPainel, 'o ArrowUp em .hero-sub nunca gravou nada — sem preview aplicado, o teste não prova o defeito',
+      )
+
+      // confirma a PRÉ-condição: o preview de fato está no DOM agora —
+      // senão o teste provaria uma ausência trivial (nunca existiu preview
+      // nenhum pra vazar).
+      const previewNoDom = await evaluate<string>(cdp, `
+        (() => { const el = document.querySelector('.hero-sub'); return el.getAttribute('style') || ''; })()
+      `)
+      expect(previewNoDom, '.hero-sub deveria ter um style inline de preview depois do ArrowUp').toContain('font-size')
+
+      const { json, arquivo } = await pedirHandoffPara('.hero-sub', 'revisa o tamanho do subtítulo')
+      const bruto = readFileSync(join(dir, arquivo), 'utf8')
+
+      expect(bruto).not.toContain('data-zk-id')
+      expect(bruto).not.toContain(previewNoDom)
+      expect(json.htmlNoFonte as string).not.toContain('style=')
+      expect(json.htmlNoFonte as string).not.toContain('data-zk-id')
+    }, 20_000)
   })
 })
 
