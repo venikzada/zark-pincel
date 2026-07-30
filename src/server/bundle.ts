@@ -22,15 +22,18 @@ export async function bundleOverlay(entry?: string): Promise<string> {
     target: 'es2022',
     platform: 'browser',
     write: false,
-    // Whitespace/sintaxe fora do bundle que vai pro navegador — não
-    // identificadores: `minifyIdentifiers` fica de fora de propósito, pra
-    // `montarOverlay`/`resolveGoverning` continuarem legíveis no bundle
-    // (bundle.test.ts confere a presença literal desses nomes). O código
-    // fonte comentado em PT-BR (parte do padrão do repo) infla bastante o
-    // bundle sem isso — a barra de ferramentas do M2 cresceu o suficiente
-    // pra estourar os 40 KiB sem esta economia.
+    // Minificação completa (whitespace + sintaxe + identificadores). O
+    // código fonte comentado em PT-BR (padrão do repo) infla bastante o
+    // bundle sem isso. `minifyIdentifiers` renomeia toda função/variável
+    // LOCAL (inclusive `montarOverlay`/`resolveGoverning`) — bundle.test.ts
+    // não prova mais o empacotamento pelo nome literal, e sim rodando o
+    // bundle de verdade num happy-dom e conferindo que ele monta/seleciona/
+    // ajusta um elemento (prova por consequência, imune a renomeação).
+    // Nomes de PROPRIEDADE (`__ZK_RULES`, `data-zk-id` como string, etc.)
+    // não são afetados por `minifyIdentifiers` — só renomeia bindings.
     minifyWhitespace: true,
     minifySyntax: true,
+    minifyIdentifiers: true,
   })
 
   const arquivo = resultado.outputFiles[0]

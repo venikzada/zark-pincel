@@ -114,7 +114,7 @@ function regrasBatem(el: Element, rules: StampedRule[]): RegraQueBate[] {
 /** Achata o `CssFacts` categorizado do ClickDeck num `Record<string,string>` plano — o formato que o JSON do pedido usa. */
 function achatarFatos(fatos: CssFacts): Record<string, string> {
   const saida: Record<string, string> = {}
-  for (const categoria of [fatos.base, fatos.text, fatos.layout, fatos.positioning]) {
+  for (const categoria of [fatos.base, fatos.text, fatos.layout, fatos.positioning, fatos.media]) {
     for (const linha of categoria) {
       const i = linha.indexOf(': ')
       if (i === -1) continue

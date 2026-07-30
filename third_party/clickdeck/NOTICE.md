@@ -39,17 +39,25 @@ Derivado de `src/content/css-facts.ts` do ClickDeck (173 linhas, MIT).
 - **Categoria `kind`/`hints` removida** (heurística "isto parece um
   overlay/badge?" do original — só alimentava um hint de prompt que não é
   consumido por `handoff.ts`, que achata todas as categorias num
-  `Record<string,string>` só).
-- **Categoria `media` removida** (`object-fit`/`object-position`/
+  `Record<string,string>` só). Esta remoção CONTINUA — o hint nunca teve
+  consumidor.
+- **Categoria `media` RESTAURADA** (`object-fit`/`object-position`/
   `aspect-ratio`/`border-radius`/`css-size`, específica de `img`/`svg`/
-  `canvas`/`video`).
-- As duas remoções de categoria e a reescrita table-driven existem pelo
-  MESMO motivo: manter o bundle do overlay (`src/client/bootstrap.ts`
-  empacotado por `esbuild`) dentro do limite de 40 KiB — regra permanente #8
-  do projeto — sem cortar nenhuma checagem de segurança (nunca `!important`,
-  nunca achatar valor herdado, nunca converter notação de cor, carimbo nunca
-  vai ao disco). `base`/`text`/`layout`/`positioning` continuam com a MESMA
-  lista de defaults ignorados por propriedade que o original tinha.
+  `canvas`/`video`). Ela chegou a ser removida numa rodada anterior só para
+  manter o bundle do overlay (`src/client/bootstrap.ts` empacotado por
+  `esbuild`, ver `src/server/bundle.ts`) abaixo de 40 KiB — mas o corte era
+  puramente de orçamento de bytes, não uma decisão de produto: um pedido de
+  ajuste em imagem/vídeo perdia justamente o sinal (`object-fit`,
+  `aspect-ratio`) que a IA precisaria pra decidir como ajustar. A causa raiz
+  do aperto de orçamento era outra — `bundle.test.ts` asserindo os NOMES
+  literais `montarOverlay`/`resolveGoverning`, o que proibia ligar
+  `minifyIdentifiers` do esbuild. Com `minifyIdentifiers` ligado (e o teste
+  reescrito para provar o empacotamento por comportamento, não por nome
+  literal — ver `test/server/bundle.test.ts`), o bundle caiu para ~31,7 KB
+  mesmo com `media` de volta, e o teto do teste subiu para 48 KiB (folga
+  real, não mais um número colado no valor atual). `base`/`text`/`layout`/
+  `positioning`/`media` continuam com a MESMA lista de defaults ignorados
+  por propriedade que o original tinha.
 
 **Por que só este arquivo:** `css-facts.ts` produz um snapshot CURADO de
 computed styles — só o que diverge do default do navegador (`font-size` só
