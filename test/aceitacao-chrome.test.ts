@@ -8,7 +8,7 @@
 // tem empilhamento nem pintura. Ver .superpowers/sdd/m15-correcoes/c4-clamp-e-chrome-report.md
 // pra por que este arquivo roda separado da suíte rápida (`npm run test:chrome`).
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
-import { mkdtempSync, copyFileSync, readFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, copyFileSync, readFileSync, rmSync, existsSync, readdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -798,6 +798,164 @@ describe.skipIf(!chromePath)('aceitação em Chrome real (CDP) — painel, sele�
       expect(sobrepoe(painelDepois, alvoDepois)).toBe(false)
     }
   }, 20_000)
+
+  describe('handoff pra IA (M2/parte 4) — em Chrome real', () => {
+    /** Abre (se preciso) o grupo "Pedir pra IA" da barra e devolve o ponto central do botão. */
+    /** `<details>` FECHADO ainda tem os filhos no DOM (só não os pinta) — por isso a checagem de "já aberto" olha `details.open`, nunca só a presença do elemento. */
+    const grupoIAAberto = (): Promise<boolean> =>
+      evaluate<boolean>(cdp, `
+        (() => {
+          const h = ${ACHAR_HOST};
+          const ta = h.shadowRoot.querySelector('.zk-ia-tx');
+          return !!(ta && ta.closest('details')?.open);
+        })()
+      `)
+
+    /**
+     * `.painel` tem `max-height` com scroll interno — com outros grupos
+     * abertos (ex.: Espaçamento, num `<div>`), um elemento mais abaixo na
+     * barra pode nascer FORA da área visível (recortada pelo overflow) ou
+     * até fora do viewport da janela. `scrollIntoView` dentro do próprio
+     * `.painel` traz o elemento pra dentro da parte visível antes de
+     * medir/clicar — sem isso, o clique pode mirar num ponto fora da janela
+     * e não acertar nada (defeito reproduzido manualmente: y calculado >
+     * innerHeight, o clique não abria nem gravava nada).
+     */
+    const pontoClicavelNoShadow = (seletor: string): Promise<{ x: number; y: number }> =>
+      waitFor(
+        () => evaluate<{ x: number; y: number } | null>(cdp, `
+          (() => {
+            const h = ${ACHAR_HOST};
+            const el = h.shadowRoot.querySelector(${JSON.stringify(seletor)});
+            if (!el) return null;
+            el.scrollIntoView({ block: 'center' });
+            const r = el.getBoundingClientRect();
+            if (r.width <= 0 || r.height <= 0) return null;
+            const x = r.left + r.width / 2, y = r.top + r.height / 2;
+            if (x < 0 || y < 0 || x > window.innerWidth || y > window.innerHeight) return null;
+            return { x, y };
+          })()
+        `),
+        { message: `"${seletor}" nunca ficou num ponto clicável dentro da janela` },
+      )
+
+    const abrirGrupoIAEAcharBotao = async (): Promise<{ x: number; y: number }> => {
+      if (!(await grupoIAAberto())) {
+        const pontoSummary = await pontoClicavelNoShadow('.zk-grupo:has(.zk-ia) summary')
+        await clickAt(cdp, pontoSummary.x, pontoSummary.y)
+        await waitFor(grupoIAAberto, { message: 'o grupo "Pedir pra IA" nunca abriu depois de clicar no <summary>' })
+      }
+      return pontoClicavelNoShadow('.zk-ia > button')
+    }
+
+    /** Escreve `pedido` no textarea do grupo "Pedir pra IA" via JS direto (equivalente a digitar, sem precisar simular tecla a tecla um <textarea> comum). */
+    const escreverPedido = (pedido: string): Promise<void> =>
+      evaluate(cdp, `
+        (() => {
+          const host = ${ACHAR_HOST};
+          const ta = host.shadowRoot.querySelector('.zk-ia-tx');
+          ta.value = ${JSON.stringify(pedido)};
+          ta.dispatchEvent(new Event('input', { bubbles: true }));
+        })()
+      `)
+
+    /** document.evaluate real (Chrome) resolvendo o XPath posicional de volta pro elemento — happy-dom não implementa document.evaluate, por isso esta prova só existe aqui. */
+    const resolverXPath = (xpath: string): Promise<string | null> =>
+      evaluate(cdp, `
+        (() => {
+          const r = document.evaluate(${JSON.stringify(xpath)}, document, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null);
+          const el = r.singleNodeValue;
+          return el ? (el.getAttribute('data-zk-id') ?? '') : null;
+        })()
+      `)
+
+    /** Faz o fluxo completo (clicar no elemento, escrever o pedido, clicar em "Pedir pra IA") e devolve o JSON gravado + a linha de confirmação mostrada no painel. */
+    const pedirHandoffPara = async (seletorDoAlvo: string, pedido: string): Promise<{ json: Record<string, unknown>; linhaNoPainel: string; arquivo: string }> => {
+      await scrollIntoViewAndSettle(cdp, seletorDoAlvo)
+      const ponto = await evaluate<{ x: number; y: number } | null>(cdp, RETANGULO_DE(seletorDoAlvo))
+      expect(ponto, `não achei ${seletorDoAlvo} na página servida`).not.toBeNull()
+      if (!ponto) throw new Error('inalcançável')
+
+      await clickAt(cdp, ponto.x, ponto.y)
+      await waitFor(
+        () => evaluate<boolean>(cdp, `!!(${RETANGULO_DO_SUMMARY('Pedir pra IA')})`),
+        { message: `a barra nunca mostrou o grupo "Pedir pra IA" depois de selecionar ${seletorDoAlvo}` },
+      )
+
+      const botao = await abrirGrupoIAEAcharBotao()
+      await escreverPedido(pedido)
+
+      // Identifica o JSON novo por DIFERENÇA no diretório de pedidos (nunca
+      // por regex no texto do painel — a confirmação e o link markdown
+      // repetem o caminho, e um regex ganancioso capturaria do primeiro ao
+      // ÚLTIMO ".json" da tela, atravessando o texto do meio).
+      const pastaPedidos = join(dir, '.zark-pincel', 'pedidos')
+      const antes = new Set(existsSync(pastaPedidos) ? readdirSync(pastaPedidos) : [])
+
+      await clickAt(cdp, botao.x, botao.y)
+
+      const nomeNovo = await waitFor(
+        () => {
+          if (!existsSync(pastaPedidos)) return null
+          const novos = readdirSync(pastaPedidos).filter(f => !antes.has(f))
+          return novos[0] ?? null
+        },
+        { message: `nenhum JSON novo apareceu em ${pastaPedidos} depois de clicar em "Pedir pra IA" (pedido: ${pedido})` },
+      )
+      const arquivo = `.zark-pincel/pedidos/${nomeNovo}`
+
+      const linhaNoPainel = await waitFor(
+        async () => {
+          const atual = await painelTexto()
+          return atual.includes(arquivo) ? atual : null
+        },
+        { message: `o painel nunca mostrou a confirmação com o caminho ${arquivo}` },
+      )
+
+      const json = JSON.parse(readFileSync(join(dir, arquivo), 'utf8'))
+      return { json, linhaNoPainel, arquivo }
+    }
+
+    it('selecionar um card, escrever um pedido, clicar em "Pedir pra IA": o JSON no disco tem a linha do arquivo e o XPath, e pendentes.md ganhou a entrada', async () => {
+      const { json, arquivo } = await pedirHandoffPara('#diferencial .cards .card:nth-child(2)', 'põe um selo de novo no canto B')
+
+      expect(json.pedido).toBe('põe um selo de novo no canto B')
+      expect(typeof json.linhaNoArquivo).toBe('number')
+      expect(json.linhaNoArquivo).toBeGreaterThan(0)
+      expect(typeof json.xpath).toBe('string')
+      expect(json.xpath as string).toMatch(/div\[\d+\]$/)
+
+      // document.evaluate REAL (não a simulação de happy-dom) resolve o
+      // XPath gravado de volta pro MESMO elemento (mesmo data-zk-id).
+      const zkIdResolvido = await resolverXPath(json.xpath as string)
+      expect(zkIdResolvido).toBe(String(json.zkId))
+
+      const pendentes = readFileSync(join(dir, '.zark-pincel', 'pendentes.md'), 'utf8')
+      expect(pendentes).toContain('põe um selo de novo no canto B')
+      expect(pendentes).toContain(arquivo)
+    }, 20_000)
+
+    it('plural: pedir em DOIS cards diferentes (B e D) gera dois JSONs com XPaths DISTINTOS, cada um resolvendo — via document.evaluate real — pro card certo', async () => {
+      const b = await pedirHandoffPara('#diferencial .cards .card:nth-child(2)', 'pedido no card B')
+      const d = await pedirHandoffPara('#diferencial .cards .card:nth-child(4)', 'pedido no card D')
+
+      expect(b.json.xpath).not.toBe(d.json.xpath)
+      expect(b.arquivo).not.toBe(d.arquivo)
+
+      const zkIdB = await resolverXPath(b.json.xpath as string)
+      const zkIdD = await resolverXPath(d.json.xpath as string)
+      expect(zkIdB).toBe(String(b.json.zkId))
+      expect(zkIdD).toBe(String(d.json.zkId))
+      expect(zkIdB).not.toBe(zkIdD)
+
+      // a fila acumulou os DOIS pedidos — nenhum sobrescreveu o outro
+      const arquivosGravados = readdirSync(join(dir, '.zark-pincel', 'pedidos'))
+      expect(arquivosGravados.length).toBeGreaterThanOrEqual(2)
+      const pendentes = readFileSync(join(dir, '.zark-pincel', 'pendentes.md'), 'utf8')
+      expect(pendentes).toContain('pedido no card B')
+      expect(pendentes).toContain('pedido no card D')
+    }, 20_000)
+  })
 })
 
 // Sem Chrome/Chromium instalado, `describe.skipIf` acima já pula a suíte

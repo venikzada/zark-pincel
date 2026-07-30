@@ -30,6 +30,8 @@ export interface ContextoDoPainel {
   /** `seletorDe(el)` já calculado por quem chama — evita import circular com overlay.ts. */
   seletorPadrao: string
   enviar: (req: PatchRequest) => void
+  /** Handoff pra IA (grupo "Pedir pra IA") — envia o pedido em português já com o contexto coletado. Ver overlay.ts. */
+  enviarHandoff: (pedido: string) => void
 }
 
 /** `line-height: normal` é o valor inicial de verdade — tratamos como 1 (o mesmo que a maioria dos navegadores renderiza). */
@@ -198,6 +200,34 @@ function montarGrupo(titulo: string, conteudo: HTMLElement, aberto: boolean): HT
   return details
 }
 
+/**
+ * Grupo "Pedir pra IA" — a função que resolve a dor original: em vez de
+ * descrever a seção em texto pra IA (e gastar cinco prompts até acertar), o
+ * usuário aponta o elemento, escreve o pedido aqui, e a ferramenta gera o
+ * contexto cirúrgico sozinha. Sem motor genérico de passo/opções — é um
+ * campo de texto e um botão, não um controle de estilo.
+ */
+function montarGrupoHandoff(ctx: ContextoDoPainel): HTMLElement {
+  const c = document.createElement('div')
+  c.className = 'zk-ia'
+
+  const t = document.createElement('textarea')
+  t.className = 'zk-ia-tx'
+  t.placeholder = 'o que você quer aqui?'
+  t.rows = 2
+
+  const b = document.createElement('button')
+  b.type = 'button'
+  b.textContent = 'Pedir pra IA'
+  b.addEventListener('click', () => {
+    const p = t.value.trim()
+    if (p) ctx.enviarHandoff(p)
+  })
+
+  c.append(t, b)
+  return c
+}
+
 const TAGS_DE_TEXTO = new Set(['h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'p', 'span', 'a', 'em', 'strong', 'b', 'i', 'li'])
 
 /**
@@ -236,6 +266,7 @@ export function montarPainel(root: ShadowRoot, ctx: ContextoDoPainel): HTMLEleme
     montarGrupo('Cor', montarGrupoCor(root, ctx), false),
     montarGrupo('Tipografia', conteudoTipografia, relevante === 'tipografia'),
     montarGrupo('Espaçamento', conteudoEspacamento, relevante === 'espacamento'),
+    montarGrupo('Pedir pra IA', montarGrupoHandoff(ctx), false),
   )
 
   return barra

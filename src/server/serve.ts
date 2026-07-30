@@ -7,6 +7,8 @@ import { Editor } from './apply.js'
 import { decide, execute, type PatchRequest } from './policy.js'
 import { writeAtomic, ShaConflictError } from './write.js'
 import { commitEdit, isRepo } from './git.js'
+import { gravarPedido, linhaDoElemento } from './handoff-store.js'
+import type { ContextoElemento, RegraQueBate } from '../client/handoff.js'
 
 export interface ServeOptions {
   file: string
@@ -34,6 +36,57 @@ interface ClientMsg {
    * vierem juntos.
    */
   onlyThis?: boolean
+}
+
+/**
+ * Handoff pra IA (parte 3/4 do zark-skill): o cliente manda o contexto
+ * coletado no elemento (`handoff.ts`) + o pedido em português; o servidor
+ * grava a fila (`handoff-store.ts`) e devolve a linha pronta pra colar no
+ * chat. Mensagem totalmente separada de `ClientMsg` — nunca reaproveita nem
+ * afrouxa `ehPatch`.
+ */
+interface HandoffMsg {
+  type: 'handoff'
+  ctx: ContextoElemento
+  pedido: string
+}
+
+function ehRegraQueBate(v: unknown): v is RegraQueBate {
+  if (typeof v !== 'object' || v === null) return false
+  const r = v as Record<string, unknown>
+  return typeof r.selector === 'string'
+    && (r.media === null || typeof r.media === 'string')
+    && Array.isArray(r.props) && r.props.every(p => typeof p === 'string')
+}
+
+/**
+ * Guarda de tipo real pro contexto coletado no cliente — mesma disciplina de
+ * `ehPatchRequest`: todo campo é conferido, nada assumido por cast cru.
+ */
+function ehContextoElemento(v: unknown): v is ContextoElemento {
+  if (typeof v !== 'object' || v === null) return false
+  const c = v as Record<string, unknown>
+  return typeof c.seletor === 'string'
+    && typeof c.xpath === 'string'
+    && typeof c.zkId === 'number'
+    && typeof c.html === 'string'
+    && typeof c.htmlVizinhos === 'string'
+    && Array.isArray(c.regras) && c.regras.every(ehRegraQueBate)
+    && typeof c.cssFacts === 'object' && c.cssFacts !== null
+    && Object.values(c.cssFacts as Record<string, unknown>).every(x => typeof x === 'string')
+    && (c.breakpointAtivo === null || typeof c.breakpointAtivo === 'string')
+    && typeof c.textoVisivel === 'string'
+}
+
+/**
+ * Guarda de tipo real da mensagem de handoff — checada ANTES de `ehPatch` no
+ * dispatcher (ver `serve()`), nunca misturada com ela: são famílias de
+ * mensagem totalmente diferentes, cada uma com sua própria validação.
+ */
+function ehHandoffMsg(v: unknown): v is HandoffMsg {
+  if (typeof v !== 'object' || v === null) return false
+  const m = v as Record<string, unknown>
+  return m.type === 'handoff' && typeof m.pedido === 'string' && ehContextoElemento(m.ctx)
 }
 
 /**
@@ -106,6 +159,18 @@ export async function serve(opts: ServeOptions): Promise<PincelServer> {
         ws.send(JSON.stringify({ type: 'error', message: 'mensagem inválida' }))
         return
       }
+      if (ehHandoffMsg(parsed)) {
+        try {
+          const linhaNoArquivo = linhaDoElemento(ctx, parsed.ctx.zkId)
+          const { arquivo, linha } = gravarPedido(dir, parsed.ctx, parsed.pedido, linhaNoArquivo)
+          ws.send(JSON.stringify({ type: 'handoff-ok', linha, arquivo }))
+        } catch (e) {
+          const message = e instanceof Error ? e.message : String(e)
+          ws.send(JSON.stringify({ type: 'error', message }))
+        }
+        return
+      }
+
       if (!ehPatch(parsed)) {
         ws.send(JSON.stringify({ type: 'error', message: 'mensagem inválida' }))
         return

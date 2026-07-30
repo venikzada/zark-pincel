@@ -13,6 +13,7 @@ function montarContexto(el: Element, rules: StampedRule[], overrides: Partial<Co
   const ctx: ContextoDoPainel = {
     el, rules, mediaAtual: null, zkId: 0, seletorPadrao: '.alvo',
     enviar: r => enviados.push(r),
+    enviarHandoff: () => {},
     ...overrides,
   }
   return { ctx, enviados }

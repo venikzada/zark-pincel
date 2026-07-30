@@ -4,6 +4,7 @@ import { PASSO_BASE, deltaDaTecla, estaDigitando } from './keyboard.js'
 import { podeEditarTexto, iniciarEdicao } from './edit-text.js'
 import { montarPainel } from './panel/index.js'
 import { reposicionarPainel, limparPosicaoPainel, observarRedimensionamentoPainel } from './panel/layout.js'
+import { coletarContexto } from './handoff.js'
 import type { StampedRule } from '../server/stamp.js'
 import type { PatchRequest } from '../server/policy.js'
 
@@ -150,6 +151,7 @@ export type ServerMsg =
   | { type: 'confirm'; targets: number; selector: string; level: number }
   | { type: 'conflict' }
   | { type: 'error'; message: string }
+  | { type: 'handoff-ok'; linha: string; arquivo: string }
 
 /**
  * Guarda de tipo real na fronteira que recebe dado do WebSocket (mensagem do
@@ -181,6 +183,8 @@ function ehRespostaServidor(v: unknown): v is ServerMsg {
       return true
     case 'error':
       return typeof m.message === 'string'
+    case 'handoff-ok':
+      return typeof m.linha === 'string' && typeof m.arquivo === 'string'
     default:
       return false
   }
@@ -292,6 +296,10 @@ export function montarOverlay(root: ShadowRoot, enviar: (m: unknown) => void): O
        volta ao normal assim que o ponteiro entra nela pra interagir. */
     .painel.zk-cobrindo { opacity: .55; transition: opacity .12s ease; }
     .painel.zk-cobrindo:hover { opacity: 1; }
+
+    .zk-ia { display: flex; flex-direction: column; gap: 6px; margin-top: 4px; }
+    .zk-ia-tx { font: inherit; background: #16130f; color: #f6f2ec; border: 1px solid rgba(246,242,236,.16); border-radius: 6px; padding: 6px; resize: vertical; min-height: 44px; }
+    .zk-ia-ln { font: 11px/1.4 ui-monospace, monospace; background: rgba(246,242,236,.06); border: 1px solid rgba(246,242,236,.16); border-radius: 6px; padding: 6px; word-break: break-word; user-select: all; }
   `
   const contorno = document.createElement('div')
   contorno.className = 'contorno'
@@ -440,6 +448,19 @@ export function montarOverlay(root: ShadowRoot, enviar: (m: unknown) => void): O
   }
 
   /**
+   * Handoff pra IA (a dor original do produto): coleta o contexto cirúrgico
+   * do elemento selecionado (handoff.ts) e manda junto com o pedido em
+   * português. Reaproveita `sha`/`ultimoEnvio`? Não — a resposta
+   * (`handoff-ok`) não tem `sha` novo nem afeta a política de gravação de
+   * estilo, então esta mensagem fica fora do envelope `PatchEnvelope`.
+   */
+  const enviarHandoff = (pedido: string): void => {
+    if (!alvo) return
+    const contexto = coletarContexto(alvo, rules)
+    enviar({ type: 'handoff', ctx: contexto, pedido })
+  }
+
+  /**
    * (Re)desenha o painel de seleção normal — usado após clicar num elemento,
    * ao cancelar um `confirm`, e ao receber `ok` (mantendo os botões A-/A+
    * ativos: a edição é um stepper, o usuário espera poder continuar
@@ -490,6 +511,7 @@ export function montarOverlay(root: ShadowRoot, enviar: (m: unknown) => void): O
           ultimoEnvio = { type: 'patch', sha, req }
           enviar(ultimoEnvio)
         },
+        enviarHandoff,
       }))
     }
 
@@ -764,6 +786,20 @@ export function montarOverlay(root: ShadowRoot, enviar: (m: unknown) => void): O
       case 'error':
         painel.innerHTML = `<span class="aviso">${msg.message}</span>`
         break
+
+      case 'handoff-ok': {
+        // Copia pra área de transferência — best-effort: `navigator.clipboard`
+        // pode faltar (sem permissão, contexto não seguro) e não temos como
+        // saber ANTES de tentar. A linha continua visível no painel (marcada
+        // `user-select: all` no CSS) pra copiar manualmente se isso falhar —
+        // por isso o aviso avisa dos dois jeitos, nunca assume que o
+        // clipboard funcionou.
+        navigator.clipboard?.writeText(msg.linha).catch(() => {})
+        const msgIA = `<div>✓ salvo em ${msg.arquivo}</div><div class="zk-ia-ln">${msg.linha}</div><div class="dica">copiado — cole ou copie acima</div>`
+        if (alvo) renderizarSelecao(msgIA)
+        else painel.innerHTML = msgIA
+        break
+      }
     }
   }
 
