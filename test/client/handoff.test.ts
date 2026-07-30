@@ -78,37 +78,48 @@ describe('coletarContexto', () => {
     expect(ctxA.zkId).not.toBe(ctxC.zkId)
   })
 
-  it('elemento com HTML gigante é truncado e o JSON continua válido, com a marca de corte', () => {
-    document.body.innerHTML = `<div class="gigante" data-zk-id="0">${'x'.repeat(5000)}</div>`
-    const el = document.querySelector('.gigante')!
-    const ctx = coletarContexto(el, [])
-
-    expect(ctx.html.length).toBeLessThan(1600)
-    expect(ctx.html.endsWith('…')).toBe(true)
-    expect(() => JSON.parse(JSON.stringify(ctx))).not.toThrow()
-  })
-
-  it('plural: texto visível gigante E vizinhos gigantes truncam INDEPENDENTEMENTE, cada um com sua própria marca', () => {
+  it('texto visível gigante trunca com marca de corte, e o JSON continua válido', () => {
     document.body.innerHTML = `
-      <p class="antes">${'a'.repeat(2000)}</p>
+      <p class="antes">antes</p>
       <div class="alvo" data-zk-id="1">${'z'.repeat(2000)}</div>
-      <p class="depois">${'d'.repeat(2000)}</p>
+      <p class="depois">depois</p>
     `
     const el = document.querySelector('.alvo')!
     const ctx = coletarContexto(el, [])
 
     expect(ctx.textoVisivel.length).toBeLessThanOrEqual(513)
     expect(ctx.textoVisivel.endsWith('…')).toBe(true)
-    expect(ctx.htmlVizinhos).toContain('anterior:')
-    expect(ctx.htmlVizinhos).toContain('seguinte:')
-    expect(ctx.htmlVizinhos).toContain('…')
+    expect(() => JSON.parse(JSON.stringify(ctx))).not.toThrow()
   })
 
-  it('sem irmãos: htmlVizinhos diz explicitamente que não há nenhum', () => {
-    document.body.innerHTML = `<div class="sozinho" data-zk-id="0">oi</div>`
-    const el = document.querySelector('.sozinho')!
+  // Defeito corrigido (ver handoff-fonte-report.md): `coletarContexto` NÃO
+  // produz mais `html`/`htmlVizinhos` a partir do `outerHTML` do DOM vivo —
+  // esses campos (agora `htmlNoFonte`/`htmlVizinhosNoFonte`) só existem
+  // depois, montados no SERVIDOR a partir do arquivo fonte (ver
+  // `handoff-store.test.ts`). Este teste prova a ausência estrutural: nem um
+  // `style` de preview (`style.setProperty`, aplicado por `overlay.ts` após
+  // cada edição) nem o carimbo `data-zk-id` do elemento sobrevivem no que o
+  // cliente manda — porque não existe mais NENHUM campo de marcação aqui.
+  it('preview aplicado via style.setProperty não vaza: o contexto de runtime não tem NENHUM campo de HTML/marcação', () => {
+    document.body.innerHTML = `<div class="alvo" data-zk-id="7">oi</div>`
+    const el = document.querySelector('.alvo') as HTMLElement
+    el.style.setProperty('color', 'rgb(0, 128, 0)')   // preview que overlay.ts aplicaria após uma edição de estilo
+
     const ctx = coletarContexto(el, [])
-    expect(ctx.htmlVizinhos).toBe('(nenhum irmão)')
+    const chaves = Object.keys(ctx)
+
+    expect(chaves).not.toContain('html')
+    expect(chaves).not.toContain('htmlVizinhos')
+    expect(chaves).not.toContain('htmlNoFonte')
+    expect(chaves).not.toContain('htmlVizinhosNoFonte')
+
+    // cssFacts.color = 'rgb(0, 128, 0)' É legítimo (fato de RUNTIME sobre
+    // como o elemento se comporta — o servidor não sabe disso pelo arquivo).
+    // O que não pode aparecer é a MARCAÇÃO contaminada: um `style="…"` de
+    // atributo (o outerHTML do preview) ou o carimbo `data-zk-id`.
+    const bruto = JSON.stringify(ctx)
+    expect(bruto).not.toContain('style="')
+    expect(bruto).not.toContain('data-zk-id')
   })
 
   it('cssFacts vem achatado (Record<string,string>), com pelo menos "tag" presente', () => {

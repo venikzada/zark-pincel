@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <style>
+    :root { --lava: #F56F10; }
+    .btn { color: blue; }
+  </style>
+</head>
+<body>
+  <p>antes</p>
+  <a class="btn btn-primary" data-cta>Acessar o gerador</a>
+  <div class="wrap">
+    <span class="aninhado">bem lá dentro</span>
+  </div>
+  <p class="depois">depois</p>
+  <script>
+    document.querySelector('a').setAttribute('href', 'https://zark-ensaios.vercel.app')
+    document.querySelector('a').setAttribute('target', '_blank')
+    document.querySelector('a').setAttribute('rel', 'noopener')
+  </script>
+</body>
+</html>

@@ -34,13 +34,15 @@ const trocar = (ws: WebSocket, msg: unknown) =>
     ws.send(JSON.stringify(msg))
   })
 
+// Contexto de RUNTIME — o que o cliente de fato manda pelo WebSocket (ver
+// handoff.ts): SEM html/htmlVizinhos. `htmlNoFonte`/`htmlVizinhosNoFonte` são
+// produzidos aqui do lado do servidor (serve.ts chama `htmlDoFonte`), nunca
+// aceitos do payload — é essa fronteira que corrige o vazamento do DOM vivo.
 function ctxDe(overrides: Partial<ContextoElemento> = {}): ContextoElemento {
   return {
     seletor: '.titulo',
     xpath: '/html[1]/body[1]/h1[1]',
     zkId: 0,
-    html: '<h1 class="titulo">Olá</h1>',
-    htmlVizinhos: '(nenhum irmão)',
     regras: [{ selector: '.titulo', media: null, props: ['font-size', 'color'] }],
     cssFacts: { tag: 'h1' },
     breakpointAtivo: null,
@@ -61,24 +63,41 @@ describe('serve — handoff pra IA', () => {
 
     const caminho = join(dir, r.arquivo as string)
     expect(existsSync(caminho)).toBe(true)
-    const gravado = JSON.parse(readFileSync(caminho, 'utf8'))
+    const bruto = readFileSync(caminho, 'utf8')
+    const gravado = JSON.parse(bruto)
     expect(gravado.linhaNoArquivo).toBe(23)
     expect(gravado.xpath).toBe('/html[1]/body[1]/h1[1]')
+
+    // O defeito corrigido: htmlNoFonte vem do ARQUIVO (via sourceCodeLocation
+    // do parse5), byte a byte igual à tag no disco — nunca do outerHTML do
+    // DOM vivo (que teria data-zk-id). minimo.html não tem estilo inline nem
+    // atributo de runtime no <h1>, então a fatia bate exatamente com o fonte.
+    expect(gravado.htmlNoFonte).toBe('<h1 class="titulo">Olá</h1>')
+    // Sobre o JSON SERIALIZADO INTEIRO — não só um campo — nunca o carimbo.
+    expect(bruto).not.toContain('data-zk-id')
 
     expect(readFileSync(join(dir, '.zark-pincel', 'pendentes.md'), 'utf8')).toContain('põe um selo de novo no canto')
   })
 
-  it('plural: dois pedidos em zkIds diferentes (0 e 4) resolvem linhas DIFERENTES e corretas', async () => {
+  it('plural: dois pedidos em zkIds diferentes (0 e 4) resolvem linhas DIFERENTES e corretas, e o htmlNoFonte de cada um bate com o elemento certo', async () => {
     const ws = await conectar()
     const r1 = await trocar(ws, { type: 'handoff', ctx: ctxDe({ zkId: 0, seletor: '.titulo' }), pedido: 'pedido no h1' })
-    const r2 = await trocar(ws, { type: 'handoff', ctx: ctxDe({ zkId: 4, seletor: '.card', html: '<div class="card">b</div>' }), pedido: 'pedido no card' })
+    const r2 = await trocar(ws, { type: 'handoff', ctx: ctxDe({ zkId: 4, seletor: '.card' }), pedido: 'pedido no card' })
     ws.close()
 
-    const g1 = JSON.parse(readFileSync(join(dir, r1.arquivo as string), 'utf8'))
-    const g2 = JSON.parse(readFileSync(join(dir, r2.arquivo as string), 'utf8'))
+    const bruto1 = readFileSync(join(dir, r1.arquivo as string), 'utf8')
+    const bruto2 = readFileSync(join(dir, r2.arquivo as string), 'utf8')
+    const g1 = JSON.parse(bruto1)
+    const g2 = JSON.parse(bruto2)
     expect(g1.linhaNoArquivo).toBe(23)
     expect(g2.linhaNoArquivo).toBe(27)
     expect(r1.arquivo).not.toBe(r2.arquivo)
+
+    expect(g1.htmlNoFonte).toBe('<h1 class="titulo">Olá</h1>')
+    expect(g2.htmlNoFonte).toBe('<div class="card">b</div>')
+    expect(g1.htmlNoFonte).not.toBe(g2.htmlNoFonte)
+    expect(bruto1).not.toContain('data-zk-id')
+    expect(bruto2).not.toContain('data-zk-id')
   })
 
   it('recusa payload de handoff com forma inválida, sem derrubar o servidor nem tocar o disco', async () => {

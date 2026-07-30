@@ -7,7 +7,7 @@ import { Editor } from './apply.js'
 import { decide, execute, type PatchRequest } from './policy.js'
 import { writeAtomic, ShaConflictError } from './write.js'
 import { commitEdit, isRepo } from './git.js'
-import { gravarPedido, linhaDoElemento } from './handoff-store.js'
+import { gravarPedido, linhaDoElemento, htmlDoFonte } from './handoff-store.js'
 import type { ContextoElemento, RegraQueBate } from '../client/handoff.js'
 
 export interface ServeOptions {
@@ -60,8 +60,14 @@ function ehRegraQueBate(v: unknown): v is RegraQueBate {
 }
 
 /**
- * Guarda de tipo real pro contexto coletado no cliente — mesma disciplina de
- * `ehPatchRequest`: todo campo é conferido, nada assumido por cast cru.
+ * Guarda de tipo real pro contexto de RUNTIME coletado no cliente — mesma
+ * disciplina de `ehPatchRequest`: todo campo é conferido, nada assumido por
+ * cast cru. NÃO checa `html`/`htmlVizinhos` (nomes antigos) nem
+ * `htmlNoFonte`/`htmlVizinhosNoFonte` (nomes novos): estes últimos são
+ * produzidos AQUI no servidor (via `htmlDoFonte`), nunca aceitos do cliente
+ * — é exatamente essa separação que corrige o vazamento do DOM vivo (carimbo
+ * `data-zk-id`, preview inline, atributos postos por script da página) pro
+ * artefato entregue à IA.
  */
 function ehContextoElemento(v: unknown): v is ContextoElemento {
   if (typeof v !== 'object' || v === null) return false
@@ -69,8 +75,6 @@ function ehContextoElemento(v: unknown): v is ContextoElemento {
   return typeof c.seletor === 'string'
     && typeof c.xpath === 'string'
     && typeof c.zkId === 'number'
-    && typeof c.html === 'string'
-    && typeof c.htmlVizinhos === 'string'
     && Array.isArray(c.regras) && c.regras.every(ehRegraQueBate)
     && typeof c.cssFacts === 'object' && c.cssFacts !== null
     && Object.values(c.cssFacts as Record<string, unknown>).every(x => typeof x === 'string')
@@ -162,7 +166,17 @@ export async function serve(opts: ServeOptions): Promise<PincelServer> {
       if (ehHandoffMsg(parsed)) {
         try {
           const linhaNoArquivo = linhaDoElemento(ctx, parsed.ctx.zkId)
-          const { arquivo, linha } = gravarPedido(dir, parsed.ctx, parsed.pedido, linhaNoArquivo)
+          // htmlNoFonte/htmlVizinhosNoFonte SÓ existem produzidos aqui, a
+          // partir do ARQUIVO (via sourceCodeLocation do parse5) — nunca do
+          // que o cliente mandou. `null` quando o zkId não resolve pra
+          // nenhum elemento carimbável no doc atual (ex.: arquivo mudou por
+          // fora entre a seleção e o clique em "Pedir pra IA").
+          const fonte = htmlDoFonte(ctx, parsed.ctx.zkId)
+          if (!fonte) {
+            ws.send(JSON.stringify({ type: 'error', message: 'elemento não encontrado no arquivo atual (zkId desatualizado)' }))
+            return
+          }
+          const { arquivo, linha } = gravarPedido(dir, { ...parsed.ctx, ...fonte }, parsed.pedido, linhaNoArquivo)
           ws.send(JSON.stringify({ type: 'handoff-ok', linha, arquivo }))
         } catch (e) {
           const message = e instanceof Error ? e.message : String(e)

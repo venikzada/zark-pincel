@@ -1,10 +1,25 @@
 /**
  * Handoff para IA: coleta, no elemento selecionado, o contexto cirúrgico que
  * uma IA de código lê sem ambiguidade — a dor que motivou o produto inteiro.
- * A peça que ninguém mais tem: a LINHA EXATA do elemento no arquivo fonte
- * (resolvida do lado do servidor, via o índice de `parse5` que `load.ts` já
- * mantém — ver `handoff-store.ts`). Aqui, do lado do cliente, só coletamos o
- * que é observável no DOM/CSSOM da página carregada.
+ *
+ * Defeito corrigido aqui (ver handoff-fonte-report.md): este módulo NÃO monta
+ * mais `html`/`htmlVizinhos` a partir do DOM vivo. `outerHTML` inclui três
+ * contaminações de origens diferentes — `data-zk-id` (nosso carimbo, que a
+ * IA podia copiar de volta pro entregável do cliente), `style="…"` (preview
+ * que `overlay.ts` aplica via `style.setProperty` depois de cada edição, só
+ * pra feedback visual — nunca existiu no arquivo) e atributos que o
+ * JavaScript da PRÓPRIA página do usuário acrescenta em runtime (ex.: `href`
+ * resolvido, `target`, `rel`). Mostrar isso à IA como se fosse o arquivo é
+ * pior que não dar contexto nenhum: parece preciso e não é.
+ *
+ * O HTML que a IA precisa ver — o que ela vai de fato editar — só existe de
+ * verdade no ARQUIVO FONTE. Por isso `htmlNoFonte`/`htmlVizinhosNoFonte` são
+ * produzidos do lado do SERVIDOR (`handoff-store.ts`), fatiando o arquivo via
+ * `sourceCodeLocation` do `parse5` — o mesmo índice que já resolve `zkId` →
+ * linha. Aqui, do lado do cliente, só coletamos o que É OBSERVÁVEL no
+ * DOM/CSSOM da página carregada e que o arquivo fonte NÃO diz: como o
+ * elemento se comporta (fatos de CSS computado, tamanho, breakpoint ativo,
+ * texto renderizado) — nunca a marcação em si.
  */
 import type { StampedRule } from '../server/stamp.js'
 import { activeMedia } from './cascade.js'
@@ -16,15 +31,19 @@ export interface RegraQueBate {
   props: string[]
 }
 
+/**
+ * Contexto de RUNTIME: tudo que só existe observando a página carregada no
+ * navegador (CSSOM computado, geometria, breakpoint, texto renderizado) —
+ * nada aqui descreve a MARCAÇÃO do elemento, só o seu COMPORTAMENTO. É este
+ * (e só este) objeto que o cliente manda pro servidor no handoff; o servidor
+ * completa com `htmlNoFonte`/`htmlVizinhosNoFonte` (ver `handoff-store.ts`)
+ * antes de gravar o pedido.
+ */
 export interface ContextoElemento {
   seletor: string
   /** XPath POSICIONAL (com índices `[n]` por nome de tag) — o que desambigua "qual dos N cards" sem depender de id. */
   xpath: string
   zkId: number
-  /** outerHTML do elemento, truncado (ver L_HTML). */
-  html: string
-  /** Irmão anterior e seguinte, resumidos e truncados (ver L_VIZ). */
-  htmlVizinhos: string
   regras: RegraQueBate[]
   cssFacts: Record<string, string>
   breakpointAtivo: string | null
@@ -32,11 +51,11 @@ export interface ContextoElemento {
   textoVisivel: string
 }
 
-// Limites por campo — evitam estourar o contexto da IA com um payload
-// gigante (um elemento com HTML profundo, ou um parágrafo enorme).
-const L_HTML = 1500
+// Limite do campo de texto visível — evita estourar o contexto da IA com um
+// payload gigante (um parágrafo enorme). Os limites de HTML (html/vizinhos)
+// moraram aqui antes da correção; agora vivem em `handoff-store.ts`, junto
+// com quem de fato monta esses campos a partir do arquivo fonte.
 const L_TXT = 512
-const L_VIZ = 400
 
 const RX_ZK = /^zk-/
 
@@ -93,11 +112,6 @@ function selEstavel(el: Element): string {
   return el.tagName.toLowerCase()
 }
 
-function resVizinho(el: Element | null, rotulo: string): string | null {
-  if (!el) return null
-  return `${rotulo}: ${truncar(el.outerHTML, L_VIZ)}`
-}
-
 /** Todas as regras de `rules` cujo seletor bate no elemento — seletor que o navegador não aceita é ignorado. */
 function regrasBatem(el: Element, rules: StampedRule[]): RegraQueBate[] {
   const resultado: RegraQueBate[] = []
@@ -124,19 +138,18 @@ function achatarFatos(fatos: CssFacts): Record<string, string> {
   return saida
 }
 
-/** Monta o contexto cirúrgico do elemento selecionado, pronto para virar o JSON do pedido (ver `handoff-store.ts`). */
+/**
+ * Monta o contexto de RUNTIME do elemento selecionado — a metade que só o
+ * navegador sabe. O servidor completa com `htmlNoFonte`/`htmlVizinhosNoFonte`
+ * (a partir do arquivo, não do DOM) antes de gravar o pedido — ver
+ * `handoff-store.ts` e o dispatcher de `handoff` em `serve.ts`.
+ */
 export function coletarContexto(el: Element, rules: StampedRule[]): ContextoElemento {
-  const anterior = resVizinho(el.previousElementSibling, 'anterior')
-  const seguinte = resVizinho(el.nextElementSibling, 'seguinte')
-  const htmlVizinhos = [anterior, seguinte].filter((v): v is string => v !== null).join(' · ') || '(nenhum irmão)'
-
   const elHtml = el as HTMLElement
   return {
     seletor: selEstavel(el),
     xpath: xpathDe(el),
     zkId: zkIdEl(el),
-    html: truncar(el.outerHTML, L_HTML),
-    htmlVizinhos,
     regras: regrasBatem(el, rules),
     cssFacts: achatarFatos(collectCssFacts(elHtml)),
     breakpointAtivo: activeMedia(rules),

@@ -12,7 +12,22 @@ export interface NoDeTexto {
   type: string
   name?: string
   children?: NoDeTexto[]
-  sourceCodeLocation?: { startOffset: number; endOffset: number }
+  /**
+   * Irmãos de qualquer tipo (texto, comentário, elemento) na árvore do
+   * htmlparser2/domhandler que `parse5-htmlparser2-tree-adapter` produz —
+   * usados por `handoff-store.ts` pra achar o irmão ELEMENTO anterior/
+   * seguinte de um nó, andando por `prev`/`next` até achar um `type` de tag
+   * (pula texto/comentário, igual `previousElementSibling`/`nextElementSibling`
+   * do DOM real fariam no cliente).
+   */
+  prev?: NoDeTexto | null
+  next?: NoDeTexto | null
+  sourceCodeLocation?: {
+    startOffset: number
+    endOffset: number
+    startTag?: { startOffset: number; endOffset: number }
+    endTag?: { startOffset: number; endOffset: number }
+  }
 }
 
 /**
@@ -24,15 +39,22 @@ export interface NoDeTexto {
  */
 export interface ElementoCarimbavel {
   name: string
+  /** `'tag' | 'script' | 'style'` no htmlparser2 — usado pra distinguir elemento de nó de texto/comentário ao andar por `prev`/`next`. */
+  type?: string
   attribs?: Record<string, string>
   childNodes?: NoDeTexto[]
+  prev?: NoDeTexto | null
+  next?: NoDeTexto | null
   sourceCodeLocation?: {
+    /** Início/fim do elemento INTEIRO (tag de abertura até o fim do conteúdo/tag de fechamento) — o que `handoff-store.ts` usa pra fatiar o HTML-no-fonte. */
+    startOffset?: number
+    endOffset?: number
     startTag?: {
       startOffset: number
       endOffset: number
       attrs?: Record<string, { startOffset: number; endOffset: number }>
     }
-    endTag?: { startOffset: number }
+    endTag?: { startOffset: number; endOffset: number }
   }
 }
 
