@@ -8,9 +8,9 @@
   "engines": { "node": ">=20" },
   "bin": { "zark-pincel": "dist/cli.js" },
   "files": ["dist/", "README.md", "LICENSE", "third_party/"],
-  "repository": { "type": "git", "url": "git+https://github.com/<CONTA>/zark-pincel.git" },
-  "bugs": { "url": "https://github.com/<CONTA>/zark-pincel/issues" },
-  "homepage": "https://github.com/<CONTA>/zark-pincel#readme",
+  "repository": { "type": "git", "url": "git+https://github.com/venikzada/zark-pincel.git" },
+  "bugs": { "url": "https://github.com/venikzada/zark-pincel/issues" },
+  "homepage": "https://github.com/venikzada/zark-pincel#readme",
   "keywords": ["editor-visual", "html", "css", "no-code", "zark"],
   "scripts": {
     "build": "node scripts/build.mjs",
