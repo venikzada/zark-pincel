@@ -111,4 +111,4 @@ MIT © 2026 ZARK. Ver [`LICENSE`](LICENSE).
 
 ---
 
-Documentação de apoio: [como funciona por dentro](docs/COMO-FUNCIONA.md) · [contribuindo](docs/CONTRIBUINDO.md).
+Documentação de apoio: [como funciona por dentro](docs/COMO-FUNCIONA.md) · [por que é assim](docs/POR-QUE-ASSIM.md) · [contribuindo](docs/CONTRIBUINDO.md).

@@ -3,9 +3,8 @@ dist/
 *.tgz
 .zark-pincel/
 .superpowers/
-
-# Material de estudo: cada subpasta de research/ é um repositório de
-# terceiros clonado à mão. Nada disso é versionado aqui nem publicado no
-# pacote — só as anotações em research/_reports/, que já estão rastreadas.
-research/*/
-!research/_reports/
+# Material de estudo e anotações internas de pesquisa: repositórios de
+# terceiros clonados à mão + as dissecações que os agentes escreveram.
+# Nada disso é versionado nem publicado. A versão pública da síntese
+# vive em docs/POR-QUE-ASSIM.md.
+research/
