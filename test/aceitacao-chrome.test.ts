@@ -799,6 +799,90 @@ describe.skipIf(!chromePath)('aceitação em Chrome real (CDP) — painel, sele�
     }
   }, 20_000)
 
+  it('breadcrumb (M2): selecionar o <em> dentro de um título via "filho" e voltar via "pai" seleciona o título — o painel mostra a regra CSS dele', async () => {
+    // .hero h1 tem um <em> sem classe própria ("...IA <em>entende de
+    // verdade</em>.") — clicar diretamente nesse <em> na página sobe pro h1
+    // (mesmo comportamento provado no primeiro teste desta suíte: <em> sem
+    // classe não é "significativo" por si só). O jeito real de selecionar o
+    // <em> COMO ALVO é descer até ele pelo breadcrumb — exatamente o caminho
+    // que este teste percorre: clica no h1 (seleção normal), desce pro <em>
+    // via "filho", confirma que a seleção agora É o <em>, sobe de volta via
+    // "pai", confirma que voltou pro h1 — e que o painel mostra a regra CSS
+    // dele (".hero h1"), não mais nenhum vestígio do <em>.
+    await scrollIntoViewAndSettle(cdp, '.hero h1')
+    const pontoTitulo = await evaluate<{ x: number; y: number } | null>(cdp, RETANGULO_DE('.hero h1'))
+    expect(pontoTitulo, 'não achei .hero h1 na página servida').not.toBeNull()
+    if (!pontoTitulo) return
+
+    await clickAt(cdp, pontoTitulo.x, pontoTitulo.y)
+    await waitFor(
+      () => evaluate<boolean>(cdp, `
+        (() => {
+          const host = ${ACHAR_HOST};
+          const painel = host && host.shadowRoot.querySelector('.painel');
+          return !!(painel && painel.textContent.includes('.hero h1'));
+        })()
+      `),
+      { message: 'o painel nunca mostrou a seleção de .hero h1 depois do clique' },
+    )
+
+    // botão "filho" precisa estar HABILITADO — .hero h1 tem o <em> carimbado
+    // como descendente (stamp.ts carimba `body *`, mesmo sem classe própria).
+    const filhoHabilitado = await evaluate<boolean>(cdp, `
+      (() => { const host = ${ACHAR_HOST}; const b = host.shadowRoot.getElementById('zk-nav-filho'); return !!b && !b.disabled; })()
+    `)
+    expect(filhoHabilitado, 'o botão "filho" deveria estar habilitado — .hero h1 tem um <em> carimbado dentro').toBe(true)
+
+    const pontoFilho = await evaluate<{ x: number; y: number } | null>(cdp, RETANGULO_NO_SHADOW('#zk-nav-filho'))
+    expect(pontoFilho, 'não achei o botão "filho" no shadow root').not.toBeNull()
+    if (!pontoFilho) return
+    await clickAt(cdp, pontoFilho.x, pontoFilho.y)
+
+    // a seleção agora é o próprio <em> — o breadcrumb mostra "em" (sem id/classe própria, cai no nome da tag)
+    await waitFor(
+      () => evaluate<boolean>(cdp, `
+        (() => {
+          const host = ${ACHAR_HOST};
+          const sel = host.shadowRoot.querySelector('.zk-breadcrumb-sel');
+          return !!sel && sel.textContent === 'em';
+        })()
+      `),
+      { message: 'a seleção nunca desceu pro <em> depois de clicar em "filho"' },
+    )
+
+    // botão "pai" precisa estar habilitado agora (o <em> tem o h1 como ancestral carimbado)
+    const paiHabilitado = await evaluate<boolean>(cdp, `
+      (() => { const host = ${ACHAR_HOST}; const b = host.shadowRoot.getElementById('zk-nav-pai'); return !!b && !b.disabled; })()
+    `)
+    expect(paiHabilitado, 'o botão "pai" deveria estar habilitado a partir do <em>').toBe(true)
+
+    const pontoPai = await evaluate<{ x: number; y: number } | null>(cdp, RETANGULO_NO_SHADOW('#zk-nav-pai'))
+    expect(pontoPai, 'não achei o botão "pai" no shadow root').not.toBeNull()
+    if (!pontoPai) return
+    await clickAt(cdp, pontoPai.x, pontoPai.y)
+
+    // a seleção voltou a ser o elemento PAI (h1) — E o painel mostra a regra CSS dele
+    const painelFinal = await painelTexto()
+    expect(painelFinal, 'depois de "pai", o painel deveria mostrar a regra CSS do <h1>, não mais do <em>').toContain('.hero h1')
+
+    const breadcrumbFinal = await evaluate<string | null>(cdp, `
+      (() => {
+        const host = ${ACHAR_HOST};
+        return host.shadowRoot.querySelector('.zk-breadcrumb-sel')?.textContent ?? null;
+      })()
+    `)
+    expect(breadcrumbFinal, 'o breadcrumb deveria mostrar o seletor do <h1> depois de voltar via "pai"').not.toBe('em')
+
+    // Limpa a seleção — a barra ganhou breadcrumb/sliders (M2) e fica mais
+    // alta/larga que o painel mínimo do M1; deixá-la aberta arriscaria cobrir
+    // elementos que os testes SEGUINTES (handoff pra IA, mais abaixo nesta
+    // mesma página/aba compartilhada) precisam clicar depois de rolar a
+    // página. `Escape` volta o painel ao canto padrão fixo do CSS (ver
+    // limparPosicaoPainel em layout.ts), do mesmo jeito que um usuário real
+    // fecharia a seleção.
+    await pressKey(cdp, 'Escape')
+  }, 20_000)
+
   describe('handoff pra IA (M2/parte 4) — em Chrome real', () => {
     /** Abre (se preciso) o grupo "Pedir pra IA" da barra e devolve o ponto central do botão. */
     /** `<details>` FECHADO ainda tem os filhos no DOM (só não os pinta) — por isso a checagem de "já aberto" olha `details.open`, nunca só a presença do elemento. */
