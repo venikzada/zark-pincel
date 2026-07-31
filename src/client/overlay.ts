@@ -287,6 +287,36 @@ export function montarOverlay(root: ShadowRoot, enviar: (m: unknown) => void): O
       --zk-accent-claro: #c07aff;
       --zk-largura: 360px;
       --zk-aba: 44px;
+
+      /* RAIO — token único de arredondamento (pedido do dono: "tudo com a
+         borda pouco arredondada, um pouco mais quadrado"). Nenhum valor de
+         border-radius fica cravado no CSS: todo canto da barra sai daqui, e
+         mudar a régua inteira é mudar estas duas linhas. O --zk-raio-sm é
+         pros elementos pequenos (trilho/polegar do slider, marcações de
+         destaque), onde 4px já leria como pílula. Provado em
+         test/client/estilo-barra.test.ts. */
+      --zk-raio: 4px;
+      --zk-raio-sm: 2px;
+
+      /* TIPOGRAFIA — Inter primeiro, com queda pra pilha de sistema. NADA é
+         baixado daqui: nenhuma regra de importação, nenhuma tag de link,
+         nenhum servidor de fontes externo. A barra roda
+         DENTRO da página do cliente, e carregar fonte externa daqui somaria
+         uma requisição de rede à página dele e quebraria offline. Quem tem
+         Inter instalada vê Inter; quem não tem cai num sans-serif decente do
+         próprio sistema. Declarado no :host: herda pra TODO o Shadow DOM e
+         não alcança a página (o host não tem filho de luz nenhum) — provado
+         em Chrome real, ver test/aceitacao-chrome.test.ts.
+
+         --zk-fonte-mono continua existindo pros NÚMEROS e pro código
+         (.zk-valor, prompt, diff, linha de referência): dígito de largura
+         fixa não faz o rótulo pular de largura enquanto o slider é
+         arrastado, e diff/prompt são texto de código, onde alinhamento de
+         alinhamento de coluna pesa mais que a forma da letra. */
+      --zk-fonte: Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      --zk-fonte-mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+
+      font-family: var(--zk-fonte);
     }
     .contorno { position: fixed; pointer-events: none; border: 2px solid var(--zk-accent); z-index: 2147483647; }
 
@@ -299,7 +329,7 @@ export function montarOverlay(root: ShadowRoot, enviar: (m: unknown) => void): O
        (provado em test/aceitacao-chrome.test.ts, "não empurra a página"). */
     .painel { position: fixed; top: 0; right: 0; bottom: 0; width: var(--zk-largura);
               z-index: 2147483647; background: var(--zk-bg); color: var(--zk-texto);
-              font: 14px/1.55 ui-monospace, monospace; box-sizing: border-box;
+              font: 14px/1.55 var(--zk-fonte); box-sizing: border-box;
               border-left: 1px solid var(--zk-linha); box-shadow: -18px 0 48px rgba(0,0,0,.45);
               display: flex; flex-direction: column; }
     /* Recolhida: vira uma aba estreita na borda — é como o usuário vê o que
@@ -326,7 +356,7 @@ export function montarOverlay(root: ShadowRoot, enviar: (m: unknown) => void): O
     .painel b { color: var(--zk-texto); font-weight: 700; }
     .aviso { color: #ffb37a; }
     .dica { margin-top: 10px; color: var(--zk-texto-dim); font-size: 12px; }
-    button { background: var(--zk-accent); color: var(--zk-accent-texto); border: 0; border-radius: 8px;
+    button { background: var(--zk-accent); color: var(--zk-accent-texto); border: 0; border-radius: var(--zk-raio);
              padding: 9px 14px; font: inherit; font-size: 13px; font-weight: 600; cursor: pointer;
              min-height: 34px; }
     button:hover { background: var(--zk-accent-claro); }
@@ -338,7 +368,7 @@ export function montarOverlay(root: ShadowRoot, enviar: (m: unknown) => void): O
 
     /* destaques do diálogo de N elementos: marcações no Shadow DOM, nunca no
        elemento do autor — pointer-events:none pra nunca interceptar clique. */
-    .destaque { position: fixed; pointer-events: none; z-index: 2147483647; border-radius: 3px; box-sizing: border-box; }
+    .destaque { position: fixed; pointer-events: none; z-index: 2147483647; border-radius: var(--zk-raio-sm); box-sizing: border-box; }
     .destaque-selecionado { border: 2px solid var(--zk-accent); background: rgba(177,78,255,.12); }
     .destaque-outros { border: 2px dashed var(--zk-accent); animation: zk-piscar 900ms ease-in-out infinite; }
     @keyframes zk-piscar { 0%, 100% { opacity: .35; } 50% { opacity: .95; } }
@@ -346,7 +376,7 @@ export function montarOverlay(root: ShadowRoot, enviar: (m: unknown) => void): O
     /* diálogo de confirmação: precisa parecer uma PERGUNTA aguardando
        resposta, não um erro — moldura própria, botões bem distintos entre si.
        Cromo neutro: só o botão primário é roxo. */
-    .pergunta { border: 1px solid var(--zk-linha); background: var(--zk-superficie); border-radius: 10px;
+    .pergunta { border: 1px solid var(--zk-linha); background: var(--zk-superficie); border-radius: var(--zk-raio);
                 padding: 14px 16px; margin: 0 0 14px; }
     .pergunta-titulo { font-weight: 700; color: var(--zk-texto-dim); text-transform: uppercase;
                         font-size: 12px; letter-spacing: .06em; margin-bottom: 8px; }
@@ -367,25 +397,28 @@ export function montarOverlay(root: ShadowRoot, enviar: (m: unknown) => void): O
     .zk-grupo[open] > summary { color: var(--zk-texto); }
     .zk-grupo[open] > summary::marker { color: var(--zk-accent); }
     .zk-controle { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 10px;
-                   background: var(--zk-superficie); border-radius: 10px; padding: 12px 14px; }
+                   background: var(--zk-superficie); border-radius: var(--zk-raio); padding: 12px 14px; }
     .zk-rotulo { flex: 1 1 auto; color: var(--zk-texto-dim); font-size: 13px; }
     /* valor numérico do controle em uso — roxo pontual. */
-    .zk-valor { flex: 0 0 auto; font-size: 13px; color: var(--zk-accent); font-weight: 700; }
+    /* valor numérico: MONO de propósito — dígito de largura fixa não faz a
+       linha do controle pular enquanto o slider é arrastado. */
+    .zk-valor { flex: 0 0 auto; font-size: 13px; color: var(--zk-accent); font-weight: 700;
+                font-family: var(--zk-fonte-mono); }
     .zk-controle button { padding: 6px 12px; min-width: 36px; min-height: 32px; }
     /* slider: trilho neutro, PREENCHIMENTO e POLEGAR roxos (accent-color faz
        os dois em navegador moderno) — o outro lugar do roxo pontual. */
     .zk-slider { flex: 1 1 100%; -webkit-appearance: none; appearance: none; width: 100%; height: 6px;
-                 border-radius: 3px; background: var(--zk-linha); accent-color: var(--zk-accent);
+                 border-radius: var(--zk-raio-sm); background: var(--zk-linha); accent-color: var(--zk-accent);
                  margin: 6px 0 2px; }
     .zk-slider::-webkit-slider-thumb { -webkit-appearance: none; appearance: none; width: 18px; height: 18px;
-                 border-radius: 50%; background: var(--zk-accent); border: 2px solid var(--zk-accent-2); cursor: pointer; }
+                 border-radius: var(--zk-raio-sm); background: var(--zk-accent); border: 2px solid var(--zk-accent-2); cursor: pointer; }
     .zk-select { background: var(--zk-bg); color: var(--zk-texto); border: 1px solid var(--zk-linha);
-                 border-radius: 8px; font: inherit; font-size: 13px; padding: 6px 8px; }
+                 border-radius: var(--zk-raio); font: inherit; font-size: 13px; padding: 6px 8px; }
     .zk-aviso-controle { font-size: 12.5px; color: var(--zk-texto-dim); }
     .zk-controle-cor { align-items: flex-start; }
     .zk-pega-cor { display: flex; flex-direction: column; gap: 8px; }
     .zk-amostras { display: flex; flex-wrap: wrap; gap: 8px; }
-    .zk-amostra { width: 28px; height: 28px; border-radius: 8px; padding: 0; min-height: 28px;
+    .zk-amostra { width: 28px; height: 28px; border-radius: var(--zk-raio); padding: 0; min-height: 28px;
                   border: 1px solid var(--zk-linha); }
     .zk-amostra-selecionada { outline: 2px solid var(--zk-accent); outline-offset: 2px; }
     .zk-escape-cor { width: 40px; height: 30px; padding: 0; border: 0; background: none; cursor: pointer; min-height: 30px; }
@@ -403,8 +436,8 @@ export function montarOverlay(root: ShadowRoot, enviar: (m: unknown) => void): O
     .zk-breadcrumb-nav button:disabled:hover { background: transparent; }
 
     .zk-ia { display: flex; flex-direction: column; gap: 10px; margin-top: 6px; }
-    .zk-ia-tx { font: inherit; font-size: 13px; background: var(--zk-bg); color: var(--zk-texto); border: 1px solid var(--zk-linha); border-radius: 8px; padding: 10px; resize: vertical; min-height: 64px; }
-    .zk-ia-ln { font: 12px/1.5 ui-monospace, monospace; background: var(--zk-superficie); border: 1px solid var(--zk-linha); border-radius: 8px; padding: 10px; word-break: break-word; user-select: all; }
+    .zk-ia-tx { font: inherit; font-size: 13px; background: var(--zk-bg); color: var(--zk-texto); border: 1px solid var(--zk-linha); border-radius: var(--zk-raio); padding: 10px; resize: vertical; min-height: 64px; }
+    .zk-ia-ln { font: 12px/1.5 var(--zk-fonte-mono); background: var(--zk-superficie); border: 1px solid var(--zk-linha); border-radius: var(--zk-raio); padding: 10px; word-break: break-word; user-select: all; }
   `
   const contorno = document.createElement('div')
   contorno.className = 'contorno'

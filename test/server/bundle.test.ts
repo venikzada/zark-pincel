@@ -153,6 +153,23 @@ describe('bundleOverlay', () => {
     expect(bytes, `bundle tem ${bytes} bytes`).toBeLessThan(48 * 1024)
   })
 
+  /**
+   * A barra roda DENTRO da página do cliente. Uma fonte externa aqui somaria
+   * uma requisição de rede à página dele e quebraria offline — por isso a
+   * tipografia é `Inter` com queda pra pilha do sistema, e NADA é baixado.
+   * Este teste olha o bundle REAL entregue ao navegador (não o fonte), onde
+   * os comentários já foram removidos pela minificação: qualquer ocorrência
+   * aqui é código de verdade, não texto de comentário.
+   */
+  it('não pede nenhuma fonte externa: sem @import, sem @font-face, sem Google Fonts/Typekit', async () => {
+    const bundle = await bundleOverlay()
+    expect(bundle).not.toMatch(/@import/i)
+    expect(bundle).not.toMatch(/@font-face/i)
+    expect(bundle).not.toMatch(/fonts\.googleapis|fonts\.gstatic|use\.typekit/i)
+    // a pilha entregue começa mesmo em Inter (o bundle carrega a folha da barra como string)
+    expect(bundle).toMatch(/--zk-fonte:\s*Inter,/)
+  })
+
   it('não contém nenhum vestígio do parse5 (nome de pacote, nem o comentário de licença dele)', async () => {
     const bundle = await bundleOverlay()
     expect(bundle).not.toMatch(/parse5/i)

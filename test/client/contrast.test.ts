@@ -71,8 +71,14 @@ describe('contraste do botão principal da barra roxa (--zk-accent / --zk-accent
   // sem atualizar este teste, o teste continua medindo a paleta VELHA e
   // acusa a pessoa a comparar — é o comportamento certo para uma garantia de
   // acessibilidade (falhar surdo é pior que exigir manutenção).
+  //
+  // ATUALIZADO nos ajustes de Inter/prompt: este arquivo media `#1a0a26` como
+  // `--zk-accent-texto`, um hex da paleta ANTIGA (pré-redesenho da barra
+  // lateral) que NÃO existe mais em overlay.ts — o teste passava, mas medindo
+  // um par que o código não tem. Agora mede a paleta atual (`#14041f`, o
+  // mesmo valor declarado em `:host`).
   const ACCENT = '#b14eff'
-  const ACCENT_TEXTO = '#1a0a26'
+  const ACCENT_TEXTO = '#14041f'
 
   it('atinge no mínimo 4.5:1 (WCAG AA, texto normal)', () => {
     const razao = razaoDeContraste(ACCENT, ACCENT_TEXTO)
