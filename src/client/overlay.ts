@@ -3,7 +3,6 @@ import { isStepAdjustable, scaleDeclaredValue, VALUE_NOT_ADJUSTABLE_MESSAGE } fr
 import { PASSO_BASE, deltaDaTecla, estaDigitando } from './keyboard.js'
 import { podeEditarTexto, iniciarEdicao } from './edit-text.js'
 import { montarPainel } from './panel/index.js'
-import { reposicionarPainel, limparPosicaoPainel, observarRedimensionamentoPainel } from './panel/layout.js'
 import { coletarContexto } from './handoff.js'
 import type { StampedRule } from '../server/stamp.js'
 import type { PatchRequest } from '../server/policy.js'
@@ -12,6 +11,12 @@ import type { PatchRequest } from '../server/policy.js'
 const DICA_TECLADO = '<div class="dica">↑ ↓ ajusta · shift ×10 · alt ÷10 · esc limpa</div>'
 
 const CLASSES_INTERNAS = /^zk-/
+
+/** Classe que recolhe a barra lateral pra uma aba estreita na borda. */
+export const CLASSE_RECOLHIDA = 'zk-recolhida'
+
+/** Bloco de "nenhuma seleção" — o corpo rolável começa (e volta) assim. */
+const CONTEUDO_VAZIO = '<div class="zk-vazio">clique num elemento</div>'
 
 /**
  * Só é editável o que existe no arquivo fonte. Elemento criado por JavaScript
@@ -257,43 +262,75 @@ export function montarOverlay(root: ShadowRoot, enviar: (m: unknown) => void): O
 
   const style = document.createElement('style')
   style.textContent = `
-    /* Identidade visual roxa do ZARK Pincel (M2 — redesenho da barra).
-       Paleta medida quanto a contraste em .superpowers/sdd/m2/barra-roxa-report.md:
-       --zk-accent-texto é o texto ESCURO usado sobre --zk-accent (botão
-       principal) — a razão de contraste real está documentada lá, não aqui,
-       pra não duplicar o número em dois lugares que podem divergir. */
+    /* Barra lateral fixa do ZARK Pincel (M2 — redesenho).
+       CROMO NEUTRO, roxo pontual: o fundo, as bordas, os cabeçalhos de grupo
+       e o texto comum são cinzas; o roxo (--zk-accent) só aparece no botão
+       principal, no preenchimento/polegar do slider, no valor numérico do
+       controle em uso, no estado LIGADO de um grupo e no contorno de seleção
+       na página. As razões de contraste medidas estão em
+       test/client/contrast.test.ts (que assere ≥ 4.5:1) e no relatório
+       .superpowers/sdd/m2/barra-lateral-report.md. */
     :host {
-      --zk-bg: #0d0b12;
-      --zk-superficie: #17131f;
-      --zk-linha: rgba(240,235,250,.10);
+      --zk-bg: #0f0f11;
+      --zk-superficie: #17171a;
+      --zk-linha: rgba(255,255,255,.08);
+      --zk-texto: #f4f4f5;
+      --zk-texto-dim: #8a8a93;
       --zk-accent: #b14eff;
       --zk-accent-2: #8b2fd6;
-      --zk-texto: #f2eef7;
-      --zk-texto-dim: #9d95ab;
-      --zk-accent-texto: #1a0a26;
+      --zk-accent-texto: #14041f;
+      /* Tom CLARO do roxo, só pro :hover do botão: --zk-accent-2 (o tom
+         escuro da paleta) contra --zk-accent-texto dá 3.26:1 — reprovaria o
+         mínimo de 4.5:1 justamente no estado em que o usuário está prestes a
+         clicar. O hover clareia em vez de escurecer; --zk-accent-2 fica pras
+         superfícies SEM texto (preenchimento do slider). */
+      --zk-accent-claro: #c07aff;
+      --zk-largura: 360px;
+      --zk-aba: 34px;
     }
     .contorno { position: fixed; pointer-events: none; border: 2px solid var(--zk-accent); z-index: 2147483647; }
-    .painel { position: fixed; right: 16px; bottom: 16px; z-index: 2147483647; background: var(--zk-bg); color: var(--zk-texto);
-              font: 13px/1.4 ui-monospace, monospace; padding: 12px 14px; border-radius: 14px;
-              border: 1px solid var(--zk-linha); min-width: 260px;
-              /* box-sizing: border-box — layout.ts fixa style.width no valor
-                 já medido por getBoundingClientRect/offsetWidth (o total,
-                 padding+borda inclusos) pra parar o loop de reflow do
-                 DEFEITO 1 (ver comentário de reposicionarPainel). Em
-                 content-box (o padrão), width é só o miolo — cada vez que
-                 fixássemos nele o valor medido, padding+borda (30px) eram
-                 SOMADOS de novo por cima, e o próximo disparo do
-                 ResizeObserver media essa largura já inflada e fixava de
-                 novo: um crescimento sem fim, medido durante o diagnóstico
-                 (30px por frame, indefinidamente). border-box faz width
-                 significar a MESMA coisa que offsetWidth já mede. */
-              box-sizing: border-box; max-height: 84vh; overflow-y: auto; }
-    .painel b { color: var(--zk-accent); }
+
+    /* A barra é FIXA e ocupa a altura inteira da janela (top:0/bottom:0),
+       ancorada à direita. SOBREPÕE a página de propósito: encolher o
+       conteúdo mudaria a largura efetiva do viewport e faria disparar a
+       @media errada — o usuário editaria o layout de tablet achando estar no
+       desktop. Nada aqui toca o <body>: position:fixed tira a barra do
+       fluxo, então a página continua renderizando na largura real da janela
+       (provado em test/aceitacao-chrome.test.ts, "não empurra a página"). */
+    .painel { position: fixed; top: 0; right: 0; bottom: 0; width: var(--zk-largura);
+              z-index: 2147483647; background: var(--zk-bg); color: var(--zk-texto);
+              font: 14px/1.55 ui-monospace, monospace; box-sizing: border-box;
+              border-left: 1px solid var(--zk-linha); box-shadow: -18px 0 48px rgba(0,0,0,.45);
+              display: flex; flex-direction: column; }
+    /* Recolhida: vira uma aba estreita na borda — é como o usuário vê o que
+       está atrás dela. O conteúdo continua no DOM (só não é pintado), então
+       a seleção atual e o estado de cada grupo sobrevivem intactos. */
+    .painel.zk-recolhida { width: var(--zk-aba); }
+    .painel.zk-recolhida .zk-conteudo,
+    .painel.zk-recolhida .zk-cabecalho-info { display: none; }
+    .painel.zk-recolhida .zk-cabecalho { padding: 8px 4px; border-bottom: 0; }
+
+    /* Cabeçalho FIXO no topo: o breadcrumb do elemento selecionado continua
+       visível enquanto o resto rola (flex: 0 0 auto contra o .zk-conteudo,
+       que é o único a rolar). */
+    .zk-cabecalho { flex: 0 0 auto; display: flex; align-items: flex-start; gap: 10px;
+                    padding: 16px 18px; border-bottom: 1px solid var(--zk-linha); background: var(--zk-bg); }
+    .zk-cabecalho-info { flex: 1 1 auto; min-width: 0; }
+    .zk-conteudo { flex: 1 1 auto; overflow-y: auto; padding: 16px 18px 24px; }
+    .zk-vazio { color: var(--zk-texto-dim); }
+
+    .painel b { color: var(--zk-texto); font-weight: 700; }
     .aviso { color: #ffb37a; }
-    .dica { margin-top: 6px; opacity: .6; font-size: 11px; }
-    button { background: var(--zk-accent); color: var(--zk-accent-texto); border: 0; border-radius: 6px;
-             padding: 6px 10px; font: inherit; font-weight: 600; cursor: pointer; }
-    button:hover { background: var(--zk-accent-2); }
+    .dica { margin-top: 10px; color: var(--zk-texto-dim); font-size: 12px; }
+    button { background: var(--zk-accent); color: var(--zk-accent-texto); border: 0; border-radius: 8px;
+             padding: 9px 14px; font: inherit; font-size: 13px; font-weight: 600; cursor: pointer;
+             min-height: 34px; }
+    button:hover { background: var(--zk-accent-claro); }
+
+    /* Botão de recolher: cromo, não ação principal — neutro. */
+    .zk-recolher { flex: 0 0 auto; background: transparent; color: var(--zk-texto-dim);
+                   border: 1px solid var(--zk-linha); min-height: 30px; padding: 4px 10px; }
+    .zk-recolher:hover { background: var(--zk-superficie); color: var(--zk-texto); }
 
     /* destaques do diálogo de N elementos: marcações no Shadow DOM, nunca no
        elemento do autor — pointer-events:none pra nunca interceptar clique. */
@@ -303,88 +340,146 @@ export function montarOverlay(root: ShadowRoot, enviar: (m: unknown) => void): O
     @keyframes zk-piscar { 0%, 100% { opacity: .35; } 50% { opacity: .95; } }
 
     /* diálogo de confirmação: precisa parecer uma PERGUNTA aguardando
-       resposta, não um erro — moldura própria, botões bem distintos entre si. */
-    .pergunta { border: 1px solid var(--zk-accent); background: rgba(177,78,255,.10); border-radius: 8px;
-                padding: 10px 12px; margin: 0 0 10px; }
-    .pergunta-titulo { font-weight: 700; color: var(--zk-accent); text-transform: uppercase;
-                        font-size: 11px; letter-spacing: .06em; margin-bottom: 6px; }
-    .botoes-confirm { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+       resposta, não um erro — moldura própria, botões bem distintos entre si.
+       Cromo neutro: só o botão primário é roxo. */
+    .pergunta { border: 1px solid var(--zk-linha); background: var(--zk-superficie); border-radius: 10px;
+                padding: 14px 16px; margin: 0 0 14px; }
+    .pergunta-titulo { font-weight: 700; color: var(--zk-texto-dim); text-transform: uppercase;
+                        font-size: 12px; letter-spacing: .06em; margin-bottom: 8px; }
+    .botoes-confirm { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 14px; }
     .botao-primario { background: var(--zk-accent); color: var(--zk-accent-texto); }
-    .botao-secundario { background: transparent; color: var(--zk-accent); border: 1px solid var(--zk-accent); }
+    .botao-secundario { background: transparent; color: var(--zk-texto); border: 1px solid var(--zk-linha); }
     .botao-neutro { background: transparent; color: var(--zk-texto-dim); border: 1px solid var(--zk-linha); }
+    .botao-secundario:hover, .botao-neutro:hover { background: var(--zk-superficie); }
 
     /* barra de ferramentas (M2): grupos colapsáveis — <details> nativo, sem
-       JS de abrir/fechar. Compacta por padrão mesmo com muito mais controle
-       que o painel do M1; o reposicionamento (layout.ts) garante que, aberta
-       ou não, ela nunca cobre o elemento selecionado. */
-    .zk-barra { margin-top: 10px; max-height: 46vh; overflow-y: auto; }
-    .zk-grupo { border-top: 1px solid var(--zk-linha); padding: 6px 0; }
-    .zk-grupo summary { cursor: pointer; font-weight: 600; color: var(--zk-accent); font-size: 11px;
-                         text-transform: uppercase; letter-spacing: .06em; }
-    .zk-controle { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px;
-                   background: var(--zk-superficie); border-radius: 8px; padding: 6px 8px; }
-    .zk-rotulo { flex: 1 1 auto; color: var(--zk-texto-dim); }
-    .zk-valor { flex: 0 0 auto; font-size: 11px; color: var(--zk-accent); font-weight: 600; }
-    .zk-controle button { padding: 2px 8px; }
-    .zk-slider { flex: 1 1 100%; -webkit-appearance: none; appearance: none; width: 100%; height: 4px;
-                 border-radius: 2px; background: var(--zk-linha); accent-color: var(--zk-accent); }
+       JS de abrir/fechar. Agora com respiro: a barra é usada por minutos
+       seguidos, não é um HUD de canto. */
+    .zk-barra { margin-top: 16px; }
+    .zk-grupo { border-top: 1px solid var(--zk-linha); padding: 12px 0; }
+    .zk-grupo summary { cursor: pointer; font-weight: 600; color: var(--zk-texto-dim); font-size: 12px;
+                         text-transform: uppercase; letter-spacing: .08em; padding: 4px 0; }
+    /* ESTADO LIGADO da aba/grupo — um dos poucos lugares com roxo. */
+    .zk-grupo[open] > summary { color: var(--zk-texto); }
+    .zk-grupo[open] > summary::marker { color: var(--zk-accent); }
+    .zk-controle { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 10px;
+                   background: var(--zk-superficie); border-radius: 10px; padding: 12px 14px; }
+    .zk-rotulo { flex: 1 1 auto; color: var(--zk-texto-dim); font-size: 13px; }
+    /* valor numérico do controle em uso — roxo pontual. */
+    .zk-valor { flex: 0 0 auto; font-size: 13px; color: var(--zk-accent); font-weight: 700; }
+    .zk-controle button { padding: 6px 12px; min-width: 36px; min-height: 32px; }
+    /* slider: trilho neutro, PREENCHIMENTO e POLEGAR roxos (accent-color faz
+       os dois em navegador moderno) — o outro lugar do roxo pontual. */
+    .zk-slider { flex: 1 1 100%; -webkit-appearance: none; appearance: none; width: 100%; height: 6px;
+                 border-radius: 3px; background: var(--zk-linha); accent-color: var(--zk-accent);
+                 margin: 6px 0 2px; }
+    .zk-slider::-webkit-slider-thumb { -webkit-appearance: none; appearance: none; width: 18px; height: 18px;
+                 border-radius: 50%; background: var(--zk-accent); border: 2px solid var(--zk-accent-2); cursor: pointer; }
     .zk-select { background: var(--zk-bg); color: var(--zk-texto); border: 1px solid var(--zk-linha);
-                 border-radius: 4px; font: inherit; }
-    .zk-aviso-controle { font-size: 11px; color: var(--zk-texto-dim); }
+                 border-radius: 8px; font: inherit; font-size: 13px; padding: 6px 8px; }
+    .zk-aviso-controle { font-size: 12.5px; color: var(--zk-texto-dim); }
     .zk-controle-cor { align-items: flex-start; }
-    .zk-pega-cor { display: flex; flex-direction: column; gap: 4px; }
-    .zk-amostras { display: flex; flex-wrap: wrap; gap: 4px; }
-    .zk-amostra { width: 20px; height: 20px; border-radius: 4px; padding: 0;
+    .zk-pega-cor { display: flex; flex-direction: column; gap: 8px; }
+    .zk-amostras { display: flex; flex-wrap: wrap; gap: 8px; }
+    .zk-amostra { width: 28px; height: 28px; border-radius: 8px; padding: 0; min-height: 28px;
                   border: 1px solid var(--zk-linha); }
-    .zk-amostra-selecionada { outline: 2px solid var(--zk-accent); outline-offset: 1px; }
-    .zk-escape-cor { width: 28px; height: 22px; padding: 0; border: 0; background: none; cursor: pointer; }
+    .zk-amostra-selecionada { outline: 2px solid var(--zk-accent); outline-offset: 2px; }
+    .zk-escape-cor { width: 40px; height: 30px; padding: 0; border: 0; background: none; cursor: pointer; min-height: 30px; }
 
-    /* breadcrumb pai/filho (M2) — seletor do elemento atual em destaque à
-       esquerda, navegação a um clique à direita. */
-    .zk-breadcrumb { display: flex; align-items: center; justify-content: space-between; gap: 8px;
-                      margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--zk-linha); }
-    .zk-breadcrumb-sel { color: var(--zk-accent); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .zk-breadcrumb-nav { display: flex; gap: 6px; flex: 0 0 auto; }
-    .zk-breadcrumb-nav button { padding: 3px 8px; font-size: 11px; }
-    .zk-breadcrumb-nav button:disabled { opacity: .35; cursor: not-allowed; background: var(--zk-superficie); color: var(--zk-texto-dim); }
-    .zk-breadcrumb-nav button:disabled:hover { background: var(--zk-superficie); }
+    /* breadcrumb pai/filho (M2) — mora no CABEÇALHO fixo: o seletor do
+       elemento atual nunca sai da vista, por mais que a barra role. */
+    .zk-breadcrumb { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+    .zk-breadcrumb-sel { color: var(--zk-texto); font-weight: 700; font-size: 15px;
+                          overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .zk-breadcrumb-nav { display: flex; gap: 8px; flex: 0 0 auto; margin-top: 10px; }
+    .zk-breadcrumb-nav button { padding: 5px 10px; font-size: 12px; min-height: 30px;
+                                 background: transparent; color: var(--zk-texto); border: 1px solid var(--zk-linha); }
+    .zk-breadcrumb-nav button:hover { background: var(--zk-superficie); }
+    .zk-breadcrumb-nav button:disabled { opacity: .35; cursor: not-allowed; background: transparent; color: var(--zk-texto-dim); }
+    .zk-breadcrumb-nav button:disabled:hover { background: transparent; }
 
-    /* limite honesto (layout.ts): elemento selecionado grande demais — nenhum
-       canto da barra escapa dele por completo. Em vez de fingir que resolveu,
-       ela fica translúcida (menos interferência com o que está por baixo) e
-       volta ao normal assim que o ponteiro entra nela pra interagir. */
-    .painel.zk-cobrindo { opacity: .55; transition: opacity .12s ease; }
-    .painel.zk-cobrindo:hover { opacity: 1; }
-
-    .zk-ia { display: flex; flex-direction: column; gap: 6px; margin-top: 4px; }
-    .zk-ia-tx { font: inherit; background: var(--zk-bg); color: var(--zk-texto); border: 1px solid var(--zk-linha); border-radius: 6px; padding: 6px; resize: vertical; min-height: 44px; }
-    .zk-ia-ln { font: 11px/1.4 ui-monospace, monospace; background: var(--zk-superficie); border: 1px solid var(--zk-linha); border-radius: 6px; padding: 6px; word-break: break-word; user-select: all; }
+    .zk-ia { display: flex; flex-direction: column; gap: 10px; margin-top: 6px; }
+    .zk-ia-tx { font: inherit; font-size: 13px; background: var(--zk-bg); color: var(--zk-texto); border: 1px solid var(--zk-linha); border-radius: 8px; padding: 10px; resize: vertical; min-height: 64px; }
+    .zk-ia-ln { font: 12px/1.5 ui-monospace, monospace; background: var(--zk-superficie); border: 1px solid var(--zk-linha); border-radius: 8px; padding: 10px; word-break: break-word; user-select: all; }
   `
   const contorno = document.createElement('div')
   contorno.className = 'contorno'
   contorno.style.display = 'none'
 
+  // A barra é fixa e de altura total (CSS acima). A estrutura tem duas
+  // partes irmãs, e a divisão é o que faz o cabeçalho ficar parado enquanto o
+  // resto rola: `.zk-cabecalho` (flex: 0 0 auto) e `.zk-conteudo`
+  // (flex: 1 1 auto; overflow-y: auto). Todo `innerHTML` de mensagem vai pro
+  // CONTEÚDO — nunca no `.painel`, que perderia o cabeçalho junto.
   const painel = document.createElement('div')
   painel.className = 'painel'
-  painel.textContent = 'clique num elemento'
 
+  const cabecalho = document.createElement('div')
+  cabecalho.className = 'zk-cabecalho'
+
+  const conteudo = document.createElement('div')
+  conteudo.className = 'zk-conteudo'
+
+  painel.append(cabecalho, conteudo)
   root.append(style, contorno, painel)
 
   let alvo: Element | null = null
   let govAtual: Governing | null = null
   let mediaAtual: string | null = null
+  let recolhida = false
 
-  // DEFEITO 1 (m2/barra-ajustes): o `<details>` de um grupo abre/fecha sem
-  // trocar de alvo — muda só o TAMANHO da barra — e a posição calculada na
-  // última `renderizarSelecao` fica velha. O ResizeObserver recalcula contra
-  // o retângulo ATUAL do alvo (via closure, nunca um retângulo capturado no
-  // momento do render) toda vez que a barra muda de tamanho, e os listeners
-  // de resize/scroll cobrem o outro jeito do retângulo do alvo mudar: a
-  // janela ou a página se moverem embaixo dele.
-  const pararDeObservarPainel = observarRedimensionamentoPainel(
-    painel,
-    () => (alvo ? alvo.getBoundingClientRect() : null),
-  )
+  /** Escreve no corpo rolável — o cabeçalho fixo continua onde está. */
+  const definirConteudo = (html: string): void => { conteudo.innerHTML = html }
+
+  /**
+   * Cabeçalho fixo: botão de recolher + breadcrumb do elemento selecionado
+   * (seletor atual e navegação pai/filho). Reconstruído a cada render porque
+   * o destino de pai/filho muda com a seleção — o ESTADO de recolhida vive na
+   * classe do `.painel`, que nunca é recriado, então recolher/reabrir não
+   * depende desta função nem perde nada.
+   */
+  const renderizarCabecalho = (): void => {
+    const paiCarimbado = alvo ? acharPaiCarimbado(alvo) : null
+    const filhoCarimbado = alvo ? acharPrimeiroFilhoCarimbado(alvo) : null
+    const titulo = alvo ? seletorDe(alvo) : 'ZARK Pincel'
+
+    cabecalho.innerHTML = `
+      <div class="zk-cabecalho-info">
+        <div class="zk-breadcrumb"><span class="zk-breadcrumb-sel">${titulo}</span></div>
+        <div class="zk-breadcrumb-nav">
+          <button type="button" id="zk-nav-pai" ${paiCarimbado ? '' : 'disabled'}>↰ pai</button>
+          <button type="button" id="zk-nav-filho" ${filhoCarimbado ? '' : 'disabled'}>filho ↳</button>
+        </div>
+      </div>
+      <button type="button" id="zk-recolher" class="zk-recolher"
+              title="${recolhida ? 'mostrar a barra' : 'recolher a barra'}">${recolhida ? '‹' : '›'}</button>`
+
+    root.getElementById?.('zk-nav-pai')?.addEventListener('click', () => {
+      if (paiCarimbado) selecionarElemento(paiCarimbado)
+    })
+    root.getElementById?.('zk-nav-filho')?.addEventListener('click', () => {
+      if (filhoCarimbado) selecionarElemento(filhoCarimbado)
+    })
+    root.getElementById?.('zk-recolher')?.addEventListener('click', alternarRecolhida)
+  }
+
+  /**
+   * Recolhe/reabre a barra. Só troca a classe do `.painel` (e o rótulo do
+   * botão): nenhum nó é removido, nenhum estado é zerado — por isso a seleção
+   * atual, os grupos abertos e o texto digitado no campo da IA sobrevivem ao
+   * ciclo. É como o usuário vê o que está atrás da barra sem perder o que
+   * estava fazendo.
+   */
+  function alternarRecolhida(): void {
+    recolhida = !recolhida
+    painel.classList.toggle(CLASSE_RECOLHIDA, recolhida)
+    renderizarCabecalho()
+  }
+
+  // Estado inicial: sem seleção, cabeçalho com o botão de recolher já ativo.
+  renderizarCabecalho()
+  definirConteudo(CONTEUDO_VAZIO)
+
   // Guarda o último patch efetivamente enviado — precisa para (1) reenviar
   // com confirmMultiple:true/onlyThis:true quando o servidor pede confirmação
   // e (2) para aplicar o feedback visual imediato quando a resposta `ok` chega.
@@ -448,8 +543,8 @@ export function montarOverlay(root: ShadowRoot, enviar: (m: unknown) => void): O
     confirmPendente = false
     limparDestaques()
     contorno.style.display = 'none'
-    painel.textContent = 'clique num elemento'
-    limparPosicaoPainel(painel)   // volta ao canto padrão fixo do CSS
+    definirConteudo(CONTEUDO_VAZIO)
+    renderizarCabecalho()
   }
 
   /**
@@ -544,36 +639,17 @@ export function montarOverlay(root: ShadowRoot, enviar: (m: unknown) => void): O
       ? `<div class="aviso" style="margin-top:8px">${VALUE_NOT_ADJUSTABLE_MESSAGE}</div>`
       : `<div style="margin-top:8px"><button id="menos">A−</button> <button id="mais">A+</button></div>${DICA_TECLADO}`
 
-    // Breadcrumb pai/filho (M2): sobe pro primeiro ANCESTRAL carimbado (nunca
-    // além de <body>) ou desce pro primeiro DESCENDENTE carimbado em ordem de
-    // documento — ver acharPaiCarimbado/acharPrimeiroFilhoCarimbado. Cada
-    // botão nasce `disabled` quando não há destino, em vez de escondido —
-    // o usuário vê que a navegação existe mesmo quando não há pra onde ir.
-    const paiCarimbado = acharPaiCarimbado(elAtual)
-    const filhoCarimbado = acharPrimeiroFilhoCarimbado(elAtual)
-    const breadcrumb = `
-      <div class="zk-breadcrumb">
-        <span class="zk-breadcrumb-sel">${seletorDe(elAtual)}</span>
-        <span class="zk-breadcrumb-nav">
-          <button type="button" id="zk-nav-pai" ${paiCarimbado ? '' : 'disabled'}>↰ pai</button>
-          <button type="button" id="zk-nav-filho" ${filhoCarimbado ? '' : 'disabled'}>filho ↳</button>
-        </span>
-      </div>`
+    // Breadcrumb pai/filho (M2) mora no CABEÇALHO FIXO — ver
+    // renderizarCabecalho. Fica visível o tempo todo, mesmo com a barra
+    // rolada até o fim dos grupos.
+    renderizarCabecalho()
 
-    painel.innerHTML = `
+    definirConteudo(`
       ${mensagem}
-      ${breadcrumb}
       <div>font-size: ${atualFontSize}</div>
       <div>regra: ${govAtual ? govAtual.selector : '(nenhuma — vai criar)'}</div>
       <div>${mediaAtual ? `● ${mediaAtual}` : '● desktop (regra base)'}</div>
-      ${controles}`
-
-    root.getElementById?.('zk-nav-pai')?.addEventListener('click', () => {
-      if (paiCarimbado) selecionarElemento(paiCarimbado)
-    })
-    root.getElementById?.('zk-nav-filho')?.addEventListener('click', () => {
-      if (filhoCarimbado) selecionarElemento(filhoCarimbado)
-    })
+      ${controles}`)
 
     // Barra de ferramentas nova (cor, resto da tipografia, espaçamento) —
     // reconstruída do zero a cada render (o `innerHTML` de cima já limpou o
@@ -583,7 +659,7 @@ export function montarOverlay(root: ShadowRoot, enviar: (m: unknown) => void): O
     // são ajustáveis à parte.
     const zkIdParaPainel = zkIdDe(elAtual)
     if (zkIdParaPainel !== null) {
-      painel.appendChild(montarPainel(root, {
+      conteudo.appendChild(montarPainel(root, {
         el: elAtual,
         rules,
         mediaAtual,
@@ -596,10 +672,6 @@ export function montarOverlay(root: ShadowRoot, enviar: (m: unknown) => void): O
         enviarHandoff,
       }))
     }
-
-    // O painel cresceu bastante (grupos de cor/tipografia/espaçamento) —
-    // reposiciona pra nunca cobrir o elemento que está sendo editado.
-    reposicionarPainel(painel, elAtual.getBoundingClientRect())
 
     // Notação não escalável: nenhum botão A+/A- foi renderizado — não há o
     // que religar, e nenhum patch de font-size pode sair daqui (a única
@@ -667,8 +739,9 @@ export function montarOverlay(root: ShadowRoot, enviar: (m: unknown) => void): O
       // pendente — os destaques da regra anterior não fazem mais sentido.
       confirmPendente = false
       limparDestaques()
-      painel.innerHTML = `<span class="aviso">${pode.motivo}</span>`
       alvo = null
+      renderizarCabecalho()
+      definirConteudo(`<span class="aviso">${pode.motivo}</span>`)
       return
     }
 
@@ -709,15 +782,15 @@ export function montarOverlay(root: ShadowRoot, enviar: (m: unknown) => void): O
     const el = escolherAlvo(sob, window.innerWidth * window.innerHeight, { x: e.clientX, y: e.clientY })
     const pode = podeEditarTexto(el)
     if (!pode.ok) {
-      painel.innerHTML = `<span class="aviso">${pode.motivo}</span>`
+      definirConteudo(`<span class="aviso">${pode.motivo}</span>`)
       return
     }
 
     alvo = el
     mediaAtual = activeMedia(rules)
     govAtual = resolveGoverning(el, 'font-size', rules, mediaAtual)
-    painel.innerHTML = `<div><b>${seletorDe(el)}</b></div><div class="aviso">editando texto — Enter grava, Esc cancela</div>`
-    reposicionarPainel(painel, el.getBoundingClientRect())
+    renderizarCabecalho()
+    definirConteudo(`<div><b>${seletorDe(el)}</b></div><div class="aviso">editando texto — Enter grava, Esc cancela</div>`)
 
     iniciarEdicao(el as HTMLElement, texto => enviarPatchDeTexto(el, texto))
   }
@@ -854,7 +927,7 @@ export function montarOverlay(root: ShadowRoot, enviar: (m: unknown) => void): O
           // precisar reselecionar o elemento na página.
           renderizarSelecao(confirmacao)
         } else {
-          painel.innerHTML = confirmacao
+          definirConteudo(confirmacao)
         }
         break
       }
@@ -863,7 +936,7 @@ export function montarOverlay(root: ShadowRoot, enviar: (m: unknown) => void): O
         confirmPendente = true
         desenharDestaques(msg.selector)
 
-        painel.innerHTML = `
+        definirConteudo(`
           <div class="pergunta">
             <div class="pergunta-titulo">⚠ aguardando decisão</div>
             <div>essa regra atinge <b>${msg.targets}</b> elementos — o que fazer?</div>
@@ -873,21 +946,20 @@ export function montarOverlay(root: ShadowRoot, enviar: (m: unknown) => void): O
               <button id="cancelar" class="botao-neutro">cancelar</button>
             </div>
             <div class="dica">1 mudar todos · 2 só este · esc cancela</div>
-          </div>`
+          </div>`)
 
         root.getElementById?.('mudar-todos')?.addEventListener('click', responderMudarTodos)
         root.getElementById?.('so-este')?.addEventListener('click', responderSoEste)
         root.getElementById?.('cancelar')?.addEventListener('click', responderCancelar)
-        if (alvo) reposicionarPainel(painel, alvo.getBoundingClientRect())
         break
       }
 
       case 'conflict':
-        painel.innerHTML = `<span class="aviso">o arquivo mudou por fora — recarregue a página para continuar editando.</span>`
+        definirConteudo(`<span class="aviso">o arquivo mudou por fora — recarregue a página para continuar editando.</span>`)
         break
 
       case 'error':
-        painel.innerHTML = `<span class="aviso">${msg.message}</span>`
+        definirConteudo(`<span class="aviso">${msg.message}</span>`)
         break
 
       case 'handoff-ok': {
@@ -900,7 +972,7 @@ export function montarOverlay(root: ShadowRoot, enviar: (m: unknown) => void): O
         navigator.clipboard?.writeText(msg.linha).catch(() => {})
         const msgIA = `<div>✓ salvo em ${msg.arquivo}</div><div class="zk-ia-ln">${msg.linha}</div><div class="dica">copiado — cole ou copie acima</div>`
         if (alvo) renderizarSelecao(msgIA)
-        else painel.innerHTML = msgIA
+        else definirConteudo(msgIA)
         break
       }
     }
@@ -910,7 +982,6 @@ export function montarOverlay(root: ShadowRoot, enviar: (m: unknown) => void): O
     // Ver comentário de OverlayHandle.destroy: existe para isolamento de
     // teste, não por um caminho de produção real.
     limparDestaques()
-    pararDeObservarPainel()
     document.removeEventListener('mousemove', aoMoverMouse)
     document.removeEventListener('click', aoClicar, true)
     document.removeEventListener('dblclick', aoDarDuploClique, true)
