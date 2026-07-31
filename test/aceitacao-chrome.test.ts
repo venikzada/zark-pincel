@@ -757,6 +757,17 @@ describe.skipIf(!chromePath)('aceitação em Chrome real (CDP) — painel, sele�
       await evaluate(cdp, `document.body.append(window.__zkHostGuardado); delete window.__zkHostGuardado;`)
 
       expect(semBarra).toEqual(comBarra)
+
+      // A comparação acima pega a barra que ocupa espaço NO FLUXO; esta linha
+      // pega o outro jeito de empurrar, que ela sozinha NÃO pegaria: mexer no
+      // <body> (margem/padding/largura). O box do body tem que preencher a
+      // largura inteira do viewport — se a ferramenta abrisse espaço pra si
+      // encolhendo a página, a @media que dispara passaria a ser a de uma
+      // janela menor do que a real. Falsificação medida: com
+      // `document.body.style.marginRight = '360px'` no bootstrap, esta
+      // asserção falha (920 ≠ 1280) enquanto o `toEqual` acima continua
+      // passando — foi ela que fechou esse buraco.
+      expect(comBarra.body).toBe(comBarra.docEl)
       // e a barra de fato ocupava um pedaço da janela (senão o teste acima
       // seria verdadeiro por vacuidade — nada sobrepondo, nada a provar)
       const larguraDaBarra = await evaluate<number>(cdp, `
