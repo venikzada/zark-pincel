@@ -19,6 +19,7 @@
     "test:chrome": "vitest run --config vitest.chrome.config.ts",
     "typecheck": "tsc --noEmit",
     "pincel": "vite-node src/cli.ts --",
+    "prepare": "node scripts/build.mjs",
     "prepublishOnly": "npm run build && npm run typecheck && npm test"
   },
   "dependencies": {

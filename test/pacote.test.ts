@@ -2,7 +2,7 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 import { spawn, spawnSync } from 'node:child_process'
 import {
   mkdtempSync, mkdirSync, rmSync, readFileSync, writeFileSync, copyFileSync,
-  symlinkSync, statSync, chmodSync,
+  symlinkSync, statSync, chmodSync, existsSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -53,6 +53,46 @@ describe('pacote construído', () => {
     expect(r.stderr).toContain('arquivo não encontrado')
     expect(r.stderr).toContain('nao-existe-mesmo.html')
   })
+})
+
+describe('instalação a partir do git', () => {
+  /**
+   * A equipe instala com `npm i -g github:venikzada/zark-pincel`, e não pela
+   * npm. Nesse caminho o npm baixa o REPOSITÓRIO, não o tarball publicado —
+   * e `dist/` é ignorado no git. Sem um script `prepare`, o `bin` aponta para
+   * um arquivo que não existe e o comando quebra na primeira execução.
+   *
+   * `prepublishOnly` NÃO cobre isso: ele só roda em `npm publish`.
+   *
+   * O teste usa um clone local servido por `git+file://` — é o mesmo caminho
+   * de código do npm para dependência de git, sem depender de rede.
+   */
+  it('instalar do git constrói o dist/ — o bin declarado existe de verdade', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'pincel-git-'))
+    try {
+      const clone = join(dir, 'origem')
+      const r0 = spawnSync('git', ['clone', '--depth', '1', '--no-local', raiz, clone], { encoding: 'utf8' })
+      expect(r0.status, `clone falhou:\n${r0.stderr}`).toBe(0)
+      // o clone não pode trazer dist/ — se trouxesse, o teste passaria sem provar nada
+      expect(existsSync(join(clone, 'dist'))).toBe(false)
+
+      const alvo = join(dir, 'consumidor')
+      mkdirSync(alvo)
+      writeFileSync(join(alvo, 'package.json'), JSON.stringify({ name: 'c', version: '1.0.0', private: true }))
+      const r = spawnSync('npm', ['install', `git+file://${clone}`], { cwd: alvo, encoding: 'utf8' })
+      expect(r.status, `install falhou:\n${r.stdout}\n${r.stderr}`).toBe(0)
+
+      const instalado = join(alvo, 'node_modules', 'zark-pincel')
+      const pkg = JSON.parse(readFileSync(join(instalado, 'package.json'), 'utf8')) as { bin?: Record<string, string | undefined> }
+      const caminhoDoBin = pkg.bin?.['zark-pincel']
+      expect(caminhoDoBin, 'o package.json instalado não declara o bin zark-pincel').toBeTypeOf('string')
+      const binDeclarado = join(instalado, caminhoDoBin ?? '')
+      expect(existsSync(binDeclarado), `o bin declarado (${caminhoDoBin}) não existe depois do install`).toBe(true)
+      expect(readFileSync(binDeclarado, 'utf8').startsWith('#!/usr/bin/env node')).toBe(true)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  }, 180_000)
 })
 
 describe('pacote construído, longe do repositório', () => {
