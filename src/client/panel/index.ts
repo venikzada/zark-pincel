@@ -16,7 +16,7 @@
 import type { StampedRule } from '../../server/stamp.js'
 import type { PatchRequest } from '../../server/policy.js'
 import { resolveGoverning } from '../cascade.js'
-import { stepDeclaredValue } from '../css-value.js'
+import { stepDeclaredValue, scaleDeclaredValue, isClampValue, parseDeclaredNumber, unitScale } from '../css-value.js'
 import { fatorDoPasso } from '../keyboard.js'
 import { variaveisDeCor, montarPegaCor } from './color.js'
 import { TIPOGRAFIA, type Controle } from './typography.js'
@@ -54,6 +54,100 @@ function valorDeReferencia(ctx: ContextoDoPainel, c: Controle): string {
   return computado || `0${c.unidade ?? ''}`
 }
 
+/**
+ * Converte o NÚMERO de um valor declarado (`dim.num`, na unidade que o autor
+ * usou) pro equivalente na `unidadeBase` em que o CONTROLE calibrou sua
+ * `faixa` (ex.: margem sempre pensa a faixa em px, mesmo quando o autor
+ * escreveu `1rem`). Mesma tabela de `stepDeclaredValue` — não é conversão
+ * física exata, é a escala CALIBRADA pra que a régua do slider faça sentido
+ * visual em qualquer unidade que o autor tenha usado.
+ */
+function paraUnidadeBase(dim: { num: number; unit: string }, unidadeBase: string): number {
+  return dim.num * (unitScale(unidadeBase || '') / unitScale(dim.unit))
+}
+
+/**
+ * Slider (M2) — substitui a exploração "às cegas" dos botões A−/A+ por
+ * arrastar até o valor certo. Dois caminhos, escolhidos por `ehClamp`:
+ *
+ * - Aditivo (valor simples, ex. `16px`, `1.2rem`): a faixa do slider é
+ *   ABSOLUTA na `unidadeBase` do controle (ex. margem sempre em px, 0–200);
+ *   a posição atual do valor declarado é convertida pra essa mesma escala
+ *   (`paraUnidadeBase`), e mover o slider vira um DELTA passado pro mesmo
+ *   `stepDeclaredValue` que os botões A−/A+ já usam — a unidade do autor
+ *   nunca muda, só o número.
+ * - Multiplicativo (`clamp(...)`): não existe leitura óbvia de "deslocar
+ *   um clamp por X unidades" (a intenção do autor é a FORMA da curva, não
+ *   um deslocamento uniforme — mesmo motivo que bloqueia o passo aditivo
+ *   pra clamp em `stepDeclaredValue`). O slider aqui controla a ESCALA:
+ *   `scaleDeclaredValue` multiplica os três argumentos do clamp pelo fator
+ *   entre o valor alvo e o computado atual — o mesmo cálculo que o A+/A- de
+ *   font-size já faz em overlay.ts (`enviarPasso`), generalizado pra
+ *   qualquer propriedade aqui.
+ *
+ * GRAVAÇÃO SÓ AO SOLTAR: arrastar dispara um evento `input` por frame de
+ * movimento — dezenas por arraste. Gravar em CADA `input` geraria dezenas de
+ * commits git e escritas em disco por um único gesto do usuário (o problema
+ * que motivou trocar os botões de passo por slider começaria de novo, só que
+ * pior). O preview (texto de `.zk-valor`) atualiza a cada `input` — só o
+ * `change` (soltar o mouse/dedo, ou mover com as setas do teclado com o
+ * slider focado) chama `ctx.enviar`. Prova: test/client/panel.test.ts,
+ * "slider grava só ao soltar" — simula vários `input` seguidos de um
+ * `change` e conta exatamente um patch enviado.
+ */
+function montarSlider(
+  ctx: ContextoDoPainel,
+  c: Controle,
+  candidato: string,
+  unidadeBase: string,
+  valorAtual: HTMLElement,
+  ehClamp: boolean,
+): HTMLInputElement {
+  const faixa = c.faixa!
+  const slider = document.createElement('input')
+  slider.type = 'range'
+  slider.className = 'zk-slider'
+  slider.min = String(faixa.min)
+  slider.max = String(faixa.max)
+  slider.step = String(faixa.step)
+
+  const computarValor = (posicao: number): string | null => {
+    if (ehClamp) {
+      const computado = parseFloat(valorComputadoNormalizado(ctx.el, c.prop))
+      if (!Number.isFinite(computado) || computado === 0) return null
+      const r = scaleDeclaredValue(candidato, posicao / computado)
+      return r.ok ? r.value : null
+    }
+    const dim = parseDeclaredNumber(candidato)
+    const baseAtual = dim ? paraUnidadeBase(dim, unidadeBase) : 0
+    const r = stepDeclaredValue(candidato, posicao - baseAtual, unidadeBase)
+    return r.ok ? r.value : null
+  }
+
+  const posicaoInicial = ehClamp
+    ? parseFloat(valorComputadoNormalizado(ctx.el, c.prop))
+    : (() => {
+        const dim = parseDeclaredNumber(candidato)
+        return dim ? paraUnidadeBase(dim, unidadeBase) : 0
+      })()
+  const posicaoValida = Number.isFinite(posicaoInicial) ? posicaoInicial : 0
+  slider.value = String(Math.min(faixa.max, Math.max(faixa.min, posicaoValida)))
+
+  // Preview local a cada arrasto — NUNCA envia ao servidor (ver comentário acima).
+  slider.addEventListener('input', () => {
+    const valor = computarValor(Number(slider.value))
+    if (valor !== null) valorAtual.textContent = valor
+  })
+
+  // Só aqui o patch sai — ao soltar (mouse/touch) ou mover com teclado focado no slider.
+  slider.addEventListener('change', () => {
+    const valor = computarValor(Number(slider.value))
+    if (valor !== null) ctx.enviar(pedidoDeEstilo(ctx, c.prop, valor))
+  })
+
+  return slider
+}
+
 function montarControlePasso(ctx: ContextoDoPainel, c: Controle): HTMLElement {
   const linha = document.createElement('div')
   linha.className = 'zk-controle'
@@ -76,7 +170,13 @@ function montarControlePasso(ctx: ContextoDoPainel, c: Controle): HTMLElement {
 
   // checagem de ajustabilidade sem mudar nada (passo 0 = mesma notação de volta)
   const checagem = stepDeclaredValue(candidato, 0, unidadeBase)
-  if (!checagem.ok) {
+  // clamp() é bloqueado por stepDeclaredValue de propósito (o passo aditivo
+  // não tem leitura óbvia sobre os três argumentos) mas TEM um caminho vivo
+  // aqui: o slider multiplicativo (ver montarSlider). Só calc()/var() (e
+  // qualquer outra notação sem parse) ficam de fato bloqueados.
+  const ehClamp = !checagem.ok && isClampValue(candidato)
+
+  if (!checagem.ok && !ehClamp) {
     const aviso = document.createElement('span')
     aviso.className = 'aviso zk-aviso-controle'
     aviso.textContent = checagem.message
@@ -89,25 +189,37 @@ function montarControlePasso(ctx: ContextoDoPainel, c: Controle): HTMLElement {
   valorAtual.textContent = candidato
   linha.append(valorAtual)
 
-  const botaoMenos = document.createElement('button')
-  botaoMenos.type = 'button'
-  botaoMenos.className = 'zk-menos'
-  botaoMenos.textContent = '−'
-  botaoMenos.addEventListener('click', (e: MouseEvent) => {
-    const r = stepDeclaredValue(candidato, -passo, unidadeBase, fatorDoPasso(e))
-    if (r.ok) ctx.enviar(pedidoDeEstilo(ctx, c.prop, r.value))
-  })
+  // Botões A−/A+ (passo fino, clique único) só existem no caminho aditivo —
+  // clamp não tem "passo uniforme" com leitura óbvia, mesma decisão de
+  // stepDeclaredValue. O slider (abaixo) cobre a exploração de clamp.
+  if (!ehClamp) {
+    const botaoMenos = document.createElement('button')
+    botaoMenos.type = 'button'
+    botaoMenos.className = 'zk-menos'
+    botaoMenos.textContent = '−'
+    botaoMenos.addEventListener('click', (e: MouseEvent) => {
+      const r = stepDeclaredValue(candidato, -passo, unidadeBase, fatorDoPasso(e))
+      if (r.ok) { valorAtual.textContent = r.value; ctx.enviar(pedidoDeEstilo(ctx, c.prop, r.value)) }
+    })
 
-  const botaoMais = document.createElement('button')
-  botaoMais.type = 'button'
-  botaoMais.className = 'zk-mais'
-  botaoMais.textContent = '+'
-  botaoMais.addEventListener('click', (e: MouseEvent) => {
-    const r = stepDeclaredValue(candidato, passo, unidadeBase, fatorDoPasso(e))
-    if (r.ok) ctx.enviar(pedidoDeEstilo(ctx, c.prop, r.value))
-  })
+    const botaoMais = document.createElement('button')
+    botaoMais.type = 'button'
+    botaoMais.className = 'zk-mais'
+    botaoMais.textContent = '+'
+    botaoMais.addEventListener('click', (e: MouseEvent) => {
+      const r = stepDeclaredValue(candidato, passo, unidadeBase, fatorDoPasso(e))
+      if (r.ok) { valorAtual.textContent = r.value; ctx.enviar(pedidoDeEstilo(ctx, c.prop, r.value)) }
+    })
 
-  linha.append(botaoMenos, botaoMais)
+    linha.append(botaoMenos, botaoMais)
+  }
+
+  // Slider: só quando o controle declarou uma `faixa` (nem toda propriedade
+  // tem um intervalo prático óbvio — omissão deliberada, ver typography.ts).
+  if (c.faixa) {
+    linha.append(montarSlider(ctx, c, candidato, unidadeBase, valorAtual, ehClamp))
+  }
+
   return linha
 }
 

@@ -129,6 +129,28 @@ function escalaDaUnidade(unidade: string): number {
 }
 
 /**
+ * Versão exportada de `escalaDaUnidade` — usada pelo slider do painel (M2)
+ * para converter o NÚMERO de um valor declarado (`dim.num`, numa unidade
+ * qualquer) para o equivalente na unidade em que o controle calibrou seu
+ * range (`unidadeBase`), e vice-versa. Mesma tabela, mesmo raciocínio de
+ * `stepDeclaredValue`: não é conversão física exata (1rem = 16px), é a
+ * escala CALIBRADA pra que o mesmo gesto pareça equivalente entre unidades.
+ */
+export function unitScale(unidade: string): number {
+  return escalaDaUnidade(unidade)
+}
+
+/** Reconhece `clamp(a, b, c)` sem escalar nada — usado pelo slider (M2) pra decidir entre o caminho aditivo (stepDeclaredValue) e o multiplicativo (scaleDeclaredValue). */
+export function isClampValue(declared: string): boolean {
+  return RE_CLAMP.test(declared.trim())
+}
+
+/** Número e unidade de um valor SIMPLES (não clamp/calc/var) — `null` quando não é uma dimensão reconhecível. Usado pelo slider (M2) pra calcular a posição inicial dele a partir do valor declarado. */
+export function parseDeclaredNumber(declared: string): { num: number; unit: string } | null {
+  return parseDimension(declared)
+}
+
+/**
  * Passo ADITIVO sobre a notação do autor — usado pelos controles de
  * tipografia/espaçamento do painel (M2): `margin-top`, `padding`, `gap`,
  * `line-height`, `letter-spacing`, `opacity`, `border-radius`. Diferente de
