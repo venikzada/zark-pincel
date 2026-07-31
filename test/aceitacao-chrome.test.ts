@@ -14,6 +14,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { Declaration } from 'postcss'
 import { serve, type PincelServer } from '../src/server/serve.js'
+import { initRepo } from '../src/server/git.js'
 import { bundleOverlay } from '../src/server/bundle.js'
 import { index } from '../src/server/load.js'
 import { mediaOf } from '../src/server/convention.js'
@@ -1014,6 +1015,51 @@ describe.skipIf(!chromePath)('aceitação em Chrome real (CDP) — painel, sele�
     await pressKey(cdp, 'Escape')
   }, 20_000)
 
+  /**
+   * Ajustes pedidos pelo dono depois de testar: cantos pouco arredondados a
+   * partir de UM token, e Inter na barra sem baixar fonte nenhuma.
+   * test/client/estilo-barra.test.ts lê o TEXTO do CSS entregue; só aqui,
+   * com pintura de verdade, dá pra ler o VALOR COMPUTADO — e provar que a
+   * família da barra não escorre pra página do cliente.
+   *
+   * O discriminador do vazamento: a landing do fixture declara `'Inter',
+   * sans-serif` (a fonte dela, com <link> dela), e a barra declara
+   * `Inter, ui-sans-serif, system-ui, …`. As duas strings computadas são
+   * DIFERENTES — se a nossa vazasse, `ui-sans-serif` apareceria no
+   * computado de um elemento da página. Não aparece.
+   */
+  it('barra em Inter e cantos pequenos do token, sem vazar a família nem a folha pra página', async () => {
+    const m = await evaluate<{
+      barra: string; pagina: string; raioBotao: string; raioCampo: string; folhasNossasNaPagina: number
+    }>(cdp, `
+      (() => {
+        const host = ${ACHAR_HOST};
+        const raiz = host.shadowRoot;
+        return {
+          barra: getComputedStyle(raiz.querySelector('.painel')).fontFamily,
+          pagina: getComputedStyle(document.body).fontFamily,
+          raioBotao: getComputedStyle(raiz.getElementById('zk-ver-alteracoes')).borderRadius,
+          raioCampo: getComputedStyle(raiz.querySelector('.zk-estado')).borderTopWidth,
+          folhasNossasNaPagina: [...document.querySelectorAll('style')]
+            .filter(s => (s.textContent || '').includes('--zk-raio')).length,
+        };
+      })()
+    `)
+
+    // a barra usa a NOSSA pilha, começando em Inter
+    expect(m.barra.startsWith('Inter')).toBe(true)
+    expect(m.barra).toContain('ui-sans-serif')
+
+    // a página continua com a família DELA — nada de ui-sans-serif nela
+    expect(m.pagina).not.toContain('ui-sans-serif')
+
+    // e nenhuma folha nossa foi parar na árvore de luz
+    expect(m.folhasNossasNaPagina).toBe(0)
+
+    // cantos: o botão da faixa arredonda pelo token (pouco, não zero)
+    expect(m.raioBotao).toBe('4px')
+  }, 20_000)
+
   describe('handoff pra IA (M2/parte 4) — em Chrome real', () => {
     /** Abre (se preciso) o grupo "Pedir pra IA" da barra e devolve o ponto central do botão. */
     /** `<details>` FECHADO ainda tem os filhos no DOM (só não os pinta) — por isso a checagem de "já aberto" olha `details.open`, nunca só a presença do elemento. */
@@ -1236,7 +1282,165 @@ describe.skipIf(!chromePath)('aceitação em Chrome real (CDP) — painel, sele�
       expect(json.htmlNoFonte as string).not.toContain('style=')
       expect(json.htmlNoFonte as string).not.toContain('data-zk-id')
     }, 20_000)
+
+    /**
+     * O ajuste pedido pelo dono: antes o fluxo só copiava uma linha de
+     * referência ao JSON; agora o PROMPT COMPLETO aparece na tela, com botão
+     * de copiar. Este teste confere, em Chrome real, que o prompt está
+     * visível, que a linha citada nele é a MESMA linha do arquivo em disco
+     * (não um número inventado), e que o carimbo não vai junto.
+     */
+    it('o PROMPT aparece na tela com a linha correta do arquivo, botão de copiar, e sem o carimbo', async () => {
+      const { json } = await pedirHandoffPara('#diferencial .cards .card:nth-child(3)', 'aumenta o respiro do card C')
+
+      const visto = await evaluate<{ prompt: string | null; temBotao: boolean; referencia: string | null }>(cdp, `
+        (() => {
+          const raiz = ${ACHAR_HOST}.shadowRoot;
+          const campo = raiz.getElementById('zk-prompt');
+          const ref = raiz.querySelector('.zk-ia-ln');
+          return {
+            prompt: campo ? campo.value : null,
+            temBotao: !!raiz.getElementById('zk-copiar-prompt'),
+            referencia: ref ? ref.textContent : null,
+          };
+        })()
+      `)
+
+      expect(visto.prompt, 'o campo do prompt deveria estar na tela').not.toBeNull()
+      const prompt = visto.prompt as string
+
+      expect(prompt).toContain('aumenta o respiro do card C')
+      expect(prompt).toContain(`linha: ${json.linhaNoArquivo as number}`)
+      expect(prompt).toContain('index.html')
+      expect(prompt).toContain(json.xpath as string)
+      expect(prompt).not.toContain('data-zk-id')
+
+      // a linha citada no prompt é a linha REAL do arquivo em disco — lida
+      // do arquivo aqui, não repetida do que o produto disse.
+      const linhasDoArquivo = readFileSync(file, 'utf8').split('\n')
+      const linhaCitada = linhasDoArquivo[(json.linhaNoArquivo as number) - 1] ?? ''
+      expect(linhaCitada, `linha ${json.linhaNoArquivo} do arquivo`).toContain('card')
+
+      // botão de copiar presente, e a referência curta continua como 2ª opção
+      expect(visto.temBotao).toBe(true)
+      expect(visto.referencia).toContain('.zark-pincel/pedidos/')
+    }, 20_000)
   })
+})
+
+/**
+ * Evidência de gravação em Chrome real, com o git LIGADO — suíte própria
+ * porque a de cima roda com `useGit: false` de propósito (não quer commit a
+ * cada tecla), e "Ver alterações" só tem o que mostrar onde há histórico.
+ */
+describe.skipIf(!chromePath)('aceitação em Chrome real — "Ver alterações" prova a gravação (git ligado)', () => {
+  let dir: string
+  let file: string
+  let server: PincelServer
+  let chrome: ChromeHandle
+  let cdp: CdpConnection
+  const limpeza: Array<() => void | Promise<void>> = []
+
+  beforeAll(async () => {
+    if (!chromePath) return
+
+    dir = mkdtempSync(join(tmpdir(), 'pincel-chrome-git-'))
+    limpeza.push(() => rmSync(dir, { recursive: true, force: true }))
+
+    file = join(dir, 'index.html')
+    copyFileSync(fixture('landing.html'), file)
+    initRepo(dir)   // a sessão precisa de uma marca d'água pra comparar contra
+
+    const overlayScript = await bundleOverlay()
+    server = await serve({ file, overlayScript })   // git LIGADO (padrão)
+    limpeza.push(() => server.close())
+
+    const userDataDir = mkdtempSync(join(tmpdir(), 'pincel-chrome-git-profile-'))
+    limpeza.push(() => rmSync(userDataDir, { recursive: true, force: true }))
+
+    const url = `http://localhost:${server.port}`
+    chrome = await launchHeadlessChrome(chromePath, userDataDir, url)
+    limpeza.push(() => chrome.close())
+
+    cdp = await connectToTab(chrome.port, url)
+    limpeza.push(() => cdp.close())
+
+    await cdp.send('Runtime.enable')
+    await cdp.send('Page.enable')
+    await waitFor(
+      () => evaluate<boolean>(cdp, `!!(${ACHAR_HOST})`),
+      { message: 'o overlay nunca montou o shadow root na página servida' },
+    )
+  }, 30_000)
+
+  afterAll(async () => {
+    for (const tarefa of [...limpeza].reverse()) {
+      try { await tarefa() } catch { /* limpeza é best-effort: nunca mascara o erro real do teste */ }
+    }
+  })
+
+  const textoDaFaixa = (): Promise<string> => evaluate<string>(cdp, `
+    (() => { const h = ${ACHAR_HOST}; return h.shadowRoot.querySelector('.zk-estado').textContent; })()
+  `)
+
+  it('a faixa mostra o arquivo em edição antes de qualquer edição', async () => {
+    const texto = await textoDaFaixa()
+    expect(texto).toContain('index.html')
+    expect(texto).toContain('nenhuma edição ainda')
+  }, 20_000)
+
+  it('depois de editar de verdade, a faixa vira "salvo" com contador — e "Ver alterações" mostra a edição feita', async () => {
+    await scrollIntoViewAndSettle(cdp, '.hero-sub')
+    const ponto = await evaluate<{ x: number; y: number } | null>(cdp, RETANGULO_DE('.hero-sub'))
+    expect(ponto, 'não achei .hero-sub na página servida').not.toBeNull()
+    if (!ponto) return
+
+    await clickAt(cdp, ponto.x, ponto.y)
+    await waitFor(
+      () => evaluate<boolean>(cdp, `
+        (() => {
+          const p = ${ACHAR_HOST}.shadowRoot.querySelector('.painel');
+          return !!(p && p.textContent.includes('.hero-sub'));
+        })()
+      `),
+      { message: 'o painel nunca mostrou a seleção de .hero-sub' },
+    )
+
+    const antes = readFileSync(file, 'utf8')
+    await pressKey(cdp, 'ArrowUp')
+    const depois = await waitFor(
+      () => { const atual = readFileSync(file, 'utf8'); return atual === antes ? null : atual },
+      { message: 'o ArrowUp nunca gravou nada no arquivo' },
+    )
+    expect(depois).not.toBe(antes)
+
+    // a faixa virou recibo: salvo, com o arquivo, a hora e o contador
+    const faixa = await waitFor(
+      async () => { const t = await textoDaFaixa(); return t.includes('✓ salvo') ? t : null },
+      { message: 'a faixa de estado nunca virou "✓ salvo" depois da gravação' },
+    )
+    expect(faixa).toContain('index.html')
+    expect(faixa).toContain('1 edição')
+    expect(faixa).toMatch(/\d{2}:\d{2}/)
+
+    // "Ver alterações": a prova concreta
+    const botao = await evaluate<{ x: number; y: number } | null>(cdp, RETANGULO_NO_SHADOW('#zk-ver-alteracoes'))
+    expect(botao, 'não achei o botão "Ver alterações" na faixa').not.toBeNull()
+    if (!botao) return
+    await clickAt(cdp, botao.x, botao.y)
+
+    const diff = await waitFor(
+      () => evaluate<string | null>(cdp, `
+        (() => { const c = ${ACHAR_HOST}.shadowRoot.getElementById('zk-diff'); return c ? c.value : null; })()
+      `),
+      { message: 'o campo do diff nunca apareceu depois de clicar em "Ver alterações"' },
+    )
+
+    expect(diff).toContain('index.html')
+    expect(diff).toContain('font-size')
+    // o diff mostra uma linha ADICIONADA de verdade (não é texto genérico)
+    expect(diff).toMatch(/^\+.*font-size/m)
+  }, 30_000)
 })
 
 // Sem Chrome/Chromium instalado, `describe.skipIf` acima já pula a suíte
