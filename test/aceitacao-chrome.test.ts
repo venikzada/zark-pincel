@@ -685,119 +685,239 @@ describe.skipIf(!chromePath)('aceitação em Chrome real (CDP) — painel, sele�
     index(depoisNoDisco)
   }, 20_000)
 
-  it('DEFEITO 1 (m2/barra-ajustes): expandir o grupo Cor não deixa a barra cobrir o .hero h1 selecionado', async () => {
-    /** Retângulo real (fixed viewport) de um seletor da PÁGINA, fora do shadow root. */
-    const retanguloDaPagina = (seletor: string): Promise<{ top: number; left: number; right: number; bottom: number } | null> =>
-      evaluate(cdp, `
-        (() => {
-          const el = document.querySelector(${JSON.stringify(seletor)});
-          if (!el) return null;
-          const r = el.getBoundingClientRect();
-          return { top: r.top, left: r.left, right: r.right, bottom: r.bottom };
-        })()
-      `)
-
-    /** Retângulo + estado de translucidez do `.painel`, dentro do shadow root do overlay. */
-    const retanguloDoPainel = (): Promise<{ top: number; left: number; right: number; bottom: number; translucido: boolean } | null> =>
-      evaluate(cdp, `
+  describe('barra lateral fixa (M2 — redesenho) em Chrome real', () => {
+    it('ocupa a ALTURA DA JANELA e fica ancorada à direita (medido, não declarado)', async () => {
+      const medida = await evaluate<{ position: string; altura: number; direita: number; janela: number; larguraJanela: number } | null>(cdp, `
         (() => {
           const host = ${ACHAR_HOST};
           const el = host && host.shadowRoot.querySelector('.painel');
           if (!el) return null;
           const r = el.getBoundingClientRect();
-          return { top: r.top, left: r.left, right: r.right, bottom: r.bottom, translucido: el.classList.contains('zk-cobrindo') };
+          return {
+            position: getComputedStyle(el).position,
+            altura: r.height,
+            direita: r.right,
+            janela: window.innerHeight,
+            larguraJanela: window.innerWidth,
+          };
+        })()
+      `)
+      expect(medida, 'não achei o .painel no shadow root').not.toBeNull()
+      if (!medida) return
+
+      expect(medida.position).toBe('fixed')
+      // altura EXATA da janela — não "quase", não uma fração de vh.
+      expect(medida.altura).toBe(medida.janela)
+      // encostada na borda direita (o `right` do retângulo é a largura da janela)
+      expect(medida.direita).toBeCloseTo(medida.larguraJanela, 0)
+    })
+
+    /**
+     * A garantia que justifica SOBREPOR em vez de empurrar: com e sem a barra
+     * montada, a página mede exatamente igual. Se a barra empurrasse (barra em
+     * fluxo, ou margem/padding no <body>), a largura efetiva do viewport
+     * mudaria e a @media que dispara passaria a ser a errada — o usuário
+     * editaria o layout de tablet achando estar no desktop.
+     *
+     * O host é REMOVIDO e depois RECOLOCADO: os listeners do overlay moram em
+     * `document` (não no host), e o shadow root viaja junto com o nó, então a
+     * ferramenta continua funcionando para os testes seguintes desta mesma aba.
+     */
+    it('NÃO empurra a página: largura do <body> e posição de um elemento de referência idênticas com e sem a barra', async () => {
+      await pressKey(cdp, 'Escape')
+
+      const medir = (): Promise<{ body: number; docEl: number; refLeft: number; refWidth: number }> =>
+        evaluate(cdp, `
+          (() => {
+            const r = document.querySelector('.hero-sub').getBoundingClientRect();
+            return {
+              body: document.body.getBoundingClientRect().width,
+              docEl: document.documentElement.clientWidth,
+              refLeft: r.left,
+              refWidth: r.width,
+            };
+          })()
+        `)
+
+      const comBarra = await medir()
+
+      const removeu = await evaluate<boolean>(cdp, `
+        (() => {
+          const host = ${ACHAR_HOST};
+          if (!host) return false;
+          window.__zkHostGuardado = host;
+          host.remove();
+          return true;
+        })()
+      `)
+      expect(removeu, 'não achei o host do overlay pra remover').toBe(true)
+
+      const semBarra = await medir()
+
+      await evaluate(cdp, `document.body.append(window.__zkHostGuardado); delete window.__zkHostGuardado;`)
+
+      expect(semBarra).toEqual(comBarra)
+      // e a barra de fato ocupava um pedaço da janela (senão o teste acima
+      // seria verdadeiro por vacuidade — nada sobrepondo, nada a provar)
+      const larguraDaBarra = await evaluate<number>(cdp, `
+        (() => {
+          const host = ${ACHAR_HOST};
+          return host.shadowRoot.querySelector('.painel').getBoundingClientRect().width;
+        })()
+      `)
+      expect(larguraDaBarra).toBeGreaterThan(300)
+    })
+
+    it('rola por dentro: com todos os grupos abertos a barra não passa da janela e o cabeçalho continua visível', async () => {
+      await scrollIntoViewAndSettle(cdp, '#problema .eyebrow')
+      const ponto = await evaluate<{ x: number; y: number } | null>(cdp, RETANGULO_DE('#problema .eyebrow'))
+      expect(ponto, 'não achei #problema .eyebrow na página servida').not.toBeNull()
+      if (!ponto) return
+
+      await clickAt(cdp, ponto.x, ponto.y)
+      await waitFor(
+        () => evaluate<boolean>(cdp, `
+          (() => {
+            const host = ${ACHAR_HOST};
+            const sel = host && host.shadowRoot.querySelector('.zk-breadcrumb-sel');
+            return !!sel && sel.textContent.includes('.eyebrow');
+          })()
+        `),
+        { message: 'o cabeçalho da barra nunca mostrou a seleção de .eyebrow' },
+      )
+
+      // abre TODOS os grupos — o conteúdo passa da altura da janela de longe.
+      // O estado de cada `<details>` é LEMBRADO pela sessão (panel/index.ts),
+      // então guardamos o estado anterior e devolvemos no fim: este teste não
+      // pode mudar a barra com que os testes seguintes desta mesma aba
+      // trabalham.
+      const abertosAntes = await evaluate<boolean[]>(cdp, `
+        (() => {
+          const host = ${ACHAR_HOST};
+          const ds = [...host.shadowRoot.querySelectorAll('details')];
+          const antes = ds.map(d => d.open);
+          for (const d of ds) d.open = true;
+          return antes;
         })()
       `)
 
-    const sobrepoe = (a: { top: number; left: number; right: number; bottom: number }, b: { top: number; left: number; right: number; bottom: number }): boolean =>
-      !(a.right <= b.left || a.left >= b.right || a.bottom <= b.top || a.top >= b.bottom)
-
-    await scrollIntoViewAndSettle(cdp, '.hero h1')
-    const ponto = await evaluate<{ x: number; y: number } | null>(cdp, RETANGULO_DE('.hero h1'))
-    expect(ponto, 'não achei .hero h1 na página servida').not.toBeNull()
-    if (!ponto) return
-
-    await clickAt(cdp, ponto.x, ponto.y)
-    await waitFor(
-      () => evaluate<boolean>(cdp, `
+      const antes = await evaluate<{ alturaPainel: number; janela: number; corpoRola: boolean } | null>(cdp, `
         (() => {
           const host = ${ACHAR_HOST};
-          const painel = host && host.shadowRoot.querySelector('.painel');
-          return !!(painel && painel.textContent.includes('.hero h1'));
+          const painel = host.shadowRoot.querySelector('.painel');
+          const corpo = host.shadowRoot.querySelector('.zk-conteudo');
+          return {
+            alturaPainel: painel.getBoundingClientRect().height,
+            janela: window.innerHeight,
+            corpoRola: corpo.scrollHeight > corpo.clientHeight,
+          };
         })()
-      `),
-      { message: 'o painel nunca mostrou a seleção de .hero h1' },
-    )
+      `)
+      expect(antes).not.toBeNull()
+      if (!antes) return
 
-    // ANTES de expandir qualquer grupo: mesmo invariante de sempre (nunca
-    // cobre, OU — limite honesto — cobre o mínimo possível e fica
-    // translúcida). Não assume "nunca cobre" cru aqui: outros testes deste
-    // MESMO arquivo (ArrowUp/A+ em `.hero h1`, antes deste na suíte) já
-    // aumentaram o font-size dele cumulativamente no disco compartilhado —
-    // dependendo de quantas vezes isso rodou, o alvo pode já estar grande o
-    // bastante pra nenhum canto escapar mesmo ANTES de qualquer grupo abrir.
-    // O que este teste garante de verdade é o DEPOIS (abaixo): a correção
-    // reage à MUDANÇA de tamanho da barra.
-    const alvoAntes = await retanguloDaPagina('.hero h1')
-    const painelAntes = await retanguloDoPainel()
-    expect(alvoAntes, 'não consegui medir .hero h1').not.toBeNull()
-    expect(painelAntes, 'não consegui medir o .painel no shadow root').not.toBeNull()
-    if (!alvoAntes || !painelAntes) return
-    expect(
-      !sobrepoe(painelAntes, alvoAntes) || painelAntes.translucido,
-      'a barra cobre o alvo ANTES de expandir qualquer grupo, sem estar translúcida (nem resolveu, nem assumiu o limite honesto)',
-    ).toBe(true)
+      // a barra NUNCA ultrapassa a janela — quem transborda é o corpo interno
+      expect(antes.alturaPainel).toBe(antes.janela)
+      expect(antes.corpoRola, 'com todos os grupos abertos o corpo deveria transbordar — senão este teste não prova rolagem nenhuma').toBe(true)
 
-    // expande o grupo "Cor" — a barra cresce sem trocar de alvo. O bug do
-    // DEFEITO 1: calcularPosicaoPainel só rodava na renderização da seleção
-    // (antes do <details> abrir), então a posição ficava velha depois do
-    // reflow. A correção (ResizeObserver em layout.ts) recalcula sozinha.
-    const pontoSummaryCor = await evaluate<{ x: number; y: number } | null>(cdp, RETANGULO_DO_SUMMARY('Cor'))
-    expect(pontoSummaryCor, 'não achei o <summary> do grupo Cor no shadow root').not.toBeNull()
-    if (!pontoSummaryCor) return
-    await clickAt(cdp, pontoSummaryCor.x, pontoSummaryCor.y)
+      // rola o CORPO até o fim
+      const depois = await evaluate<{ scrollTop: number; cabecalhoTopo: number; cabecalhoVisivel: boolean; seletor: string } | null>(cdp, `
+        (() => {
+          const host = ${ACHAR_HOST};
+          const corpo = host.shadowRoot.querySelector('.zk-conteudo');
+          corpo.scrollTop = corpo.scrollHeight;
+          const cab = host.shadowRoot.querySelector('.zk-cabecalho');
+          const r = cab.getBoundingClientRect();
+          return {
+            scrollTop: corpo.scrollTop,
+            cabecalhoTopo: r.top,
+            cabecalhoVisivel: r.top >= 0 && r.bottom <= window.innerHeight && r.height > 0,
+            seletor: host.shadowRoot.querySelector('.zk-breadcrumb-sel').textContent,
+          };
+        })()
+      `)
+      expect(depois).not.toBeNull()
+      if (!depois) return
 
-    // confirma que o grupo de fato abriu (a amostra --lava só existe com o <details> aberto)
-    await waitFor(
-      () => evaluate<boolean>(cdp, `!!(${RETANGULO_NO_SHADOW('[data-var="--lava"]')})`),
-      { message: 'a amostra --lava nunca apareceu depois de abrir o grupo Cor' },
-    )
+      expect(depois.scrollTop, 'o corpo não rolou — a rolagem interna não está ligada').toBeGreaterThan(0)
+      // rolou o corpo, o cabeçalho ficou parado no topo da barra E a seleção continua
+      expect(depois.cabecalhoTopo).toBe(0)
+      expect(depois.cabecalhoVisivel).toBe(true)
+      expect(depois.seletor).toContain('.eyebrow')
 
-    // DEPOIS de expandir: espera o reposicionamento assentar — o
-    // ResizeObserver dispara de forma assíncrona (depois do layout), nunca
-    // no mesmo tick do clique. Sem alvo grande demais, a garantia é "nunca
-    // cobre"; com alvo grande demais, o limite honesto é "translúcido".
-    // FALSIFICABILIDADE: sem o ResizeObserver (código antigo), este waitFor
-    // estoura o timeout — a barra continua na posição velha, cobrindo o
-    // `.hero h1`, sem nunca ficar translúcida (a classe só existe na
-    // correção) — e o teste falha por timeout, não por asserção solta.
-    await waitFor(
-      async () => {
-        const alvo = await retanguloDaPagina('.hero h1')
-        const painel = await retanguloDoPainel()
-        if (!alvo || !painel) return false
-        return !sobrepoe(painel, alvo) || painel.translucido
-      },
-      {
-        timeoutMs: 5_000,
-        message: 'a barra continuou cobrindo .hero h1 depois de expandir o grupo Cor, sem ficar translúcida (nem reposicionou, nem assumiu o limite honesto)',
-      },
-    )
+      await evaluate(cdp, `
+        (() => {
+          const host = ${ACHAR_HOST};
+          const antes = ${JSON.stringify(abertosAntes)};
+          const ds = [...host.shadowRoot.querySelectorAll('details')];
+          ds.forEach((d, i) => { d.open = antes[i] ?? false; });
+        })()
+      `)
+      await pressKey(cdp, 'Escape')
+    }, 20_000)
 
-    // Confirma explicitamente qual dos dois casos aconteceu — nunca aceita
-    // silenciosamente "cobre, mas não sei se está translúcido".
-    const alvoDepois = await retanguloDaPagina('.hero h1')
-    const painelDepois = await retanguloDoPainel()
-    expect(alvoDepois).not.toBeNull()
-    expect(painelDepois).not.toBeNull()
-    if (!alvoDepois || !painelDepois) return
-    if (sobrepoe(painelDepois, alvoDepois)) {
-      // .hero h1 grande demais pra qualquer canto escapar: limite honesto.
-      expect(painelDepois.translucido, 'a barra cobre o alvo mas não está translúcida — nem resolveu, nem assumiu o limite').toBe(true)
-    } else {
-      expect(sobrepoe(painelDepois, alvoDepois)).toBe(false)
-    }
-  }, 20_000)
+    it('recolher e reabrir: a barra vira uma aba estreita e a seleção sobrevive', async () => {
+      await scrollIntoViewAndSettle(cdp, '#problema .eyebrow')
+      const ponto = await evaluate<{ x: number; y: number } | null>(cdp, RETANGULO_DE('#problema .eyebrow'))
+      expect(ponto, 'não achei #problema .eyebrow na página servida').not.toBeNull()
+      if (!ponto) return
+      await clickAt(cdp, ponto.x, ponto.y)
+      await waitFor(
+        () => evaluate<boolean>(cdp, `
+          (() => {
+            const host = ${ACHAR_HOST};
+            const sel = host && host.shadowRoot.querySelector('.zk-breadcrumb-sel');
+            return !!sel && sel.textContent.includes('.eyebrow');
+          })()
+        `),
+        { message: 'o cabeçalho da barra nunca mostrou a seleção de .eyebrow' },
+      )
+
+      const larguraAberta = await evaluate<number>(cdp, `
+        (() => { const h = ${ACHAR_HOST}; return h.shadowRoot.querySelector('.painel').getBoundingClientRect().width; })()
+      `)
+
+      const pontoRecolher = await evaluate<{ x: number; y: number } | null>(cdp, RETANGULO_NO_SHADOW('#zk-recolher'))
+      expect(pontoRecolher, 'não achei o botão de recolher no shadow root').not.toBeNull()
+      if (!pontoRecolher) return
+      await clickAt(cdp, pontoRecolher.x, pontoRecolher.y)
+
+      const larguraRecolhida = await waitFor(
+        async () => {
+          const l = await evaluate<number>(cdp, `
+            (() => { const h = ${ACHAR_HOST}; return h.shadowRoot.querySelector('.painel').getBoundingClientRect().width; })()
+          `)
+          return l < larguraAberta ? l : null
+        },
+        { message: 'a barra nunca encolheu depois de clicar em recolher' },
+      )
+      expect(larguraRecolhida).toBeLessThan(60)
+
+      const pontoReabrir = await evaluate<{ x: number; y: number } | null>(cdp, RETANGULO_NO_SHADOW('#zk-recolher'))
+      expect(pontoReabrir, 'o botão de recolher sumiu quando a barra recolheu — não haveria como reabrir').not.toBeNull()
+      if (!pontoReabrir) return
+      await clickAt(cdp, pontoReabrir.x, pontoReabrir.y)
+
+      await waitFor(
+        async () => {
+          const l = await evaluate<number>(cdp, `
+            (() => { const h = ${ACHAR_HOST}; return h.shadowRoot.querySelector('.painel').getBoundingClientRect().width; })()
+          `)
+          return Math.abs(l - larguraAberta) < 0.5 ? true : null
+        },
+        { message: 'a barra nunca voltou à largura original depois de reabrir' },
+      )
+
+      // a seleção sobreviveu ao ciclo inteiro
+      const seletor = await evaluate<string>(cdp, `
+        (() => { const h = ${ACHAR_HOST}; return h.shadowRoot.querySelector('.zk-breadcrumb-sel').textContent; })()
+      `)
+      expect(seletor).toContain('.eyebrow')
+
+      await pressKey(cdp, 'Escape')
+    }, 20_000)
+
+  })
 
   it('breadcrumb (M2): selecionar o <em> dentro de um título via "filho" e voltar via "pai" seleciona o título — o painel mostra a regra CSS dele', async () => {
     // .hero h1 tem um <em> sem classe própria ("...IA <em>entende de

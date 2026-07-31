@@ -286,7 +286,7 @@ export function montarOverlay(root: ShadowRoot, enviar: (m: unknown) => void): O
          superfícies SEM texto (preenchimento do slider). */
       --zk-accent-claro: #c07aff;
       --zk-largura: 360px;
-      --zk-aba: 34px;
+      --zk-aba: 44px;
     }
     .contorno { position: fixed; pointer-events: none; border: 2px solid var(--zk-accent); z-index: 2147483647; }
 
@@ -308,7 +308,11 @@ export function montarOverlay(root: ShadowRoot, enviar: (m: unknown) => void): O
     .painel.zk-recolhida { width: var(--zk-aba); }
     .painel.zk-recolhida .zk-conteudo,
     .painel.zk-recolhida .zk-cabecalho-info { display: none; }
+    /* Na aba estreita o botão ocupa a largura toda — sem isso ele estoura a
+       aba (padding lateral próprio) e parte da área clicável dele fica FORA
+       da janela, à direita: recolher passaria a ser um caminho sem volta. */
     .painel.zk-recolhida .zk-cabecalho { padding: 8px 4px; border-bottom: 0; }
+    .painel.zk-recolhida .zk-recolher { flex: 1 1 auto; width: 100%; padding: 4px 0; }
 
     /* Cabeçalho FIXO no topo: o breadcrumb do elemento selecionado continua
        visível enquanto o resto rola (flex: 0 0 auto contra o .zk-conteudo,
