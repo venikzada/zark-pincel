@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { describe, it, expect } from 'vitest'
-import { selecionavel, escolherAlvo, seletorDe } from '../../src/client/overlay.js'
+import { selecionavel, escolherAlvo, seletorDe, acharPaiCarimbado, acharPrimeiroFilhoCarimbado } from '../../src/client/overlay.js'
 
 describe('selecionavel', () => {
   it('aceita elemento carimbado', () => {
@@ -193,5 +193,104 @@ describe('seletorDe', () => {
   it('cai no nome da tag quando não há id nem classe', () => {
     document.body.innerHTML = `<h1>x</h1>`
     expect(seletorDe(document.querySelector('h1')!)).toBe('h1')
+  })
+})
+
+describe('acharPaiCarimbado — navegação "pai" do breadcrumb (M2)', () => {
+  it('sobe pro ancestral carimbado mais próximo', () => {
+    document.body.innerHTML = `
+      <section data-zk-id="1" id="sec"><h1 data-zk-id="2" id="tit">x</h1></section>`
+    const tit = document.getElementById('tit')!
+    expect(acharPaiCarimbado(tit)?.id).toBe('sec')
+  })
+
+  it('pula ancestral SEM carimbo no meio do caminho até achar um carimbado', () => {
+    document.body.innerHTML = `
+      <section data-zk-id="1" id="sec"><div id="sem-carimbo"><em data-zk-id="2" id="em">x</em></div></section>`
+    const em = document.getElementById('em')!
+    expect(acharPaiCarimbado(em)?.id).toBe('sec')
+  })
+
+  it('nunca sobe além de <body> — elemento carimbado direto sob body sem outro ancestral carimbado devolve null', () => {
+    document.body.innerHTML = `<h1 data-zk-id="1" id="tit">x</h1>`
+    const tit = document.getElementById('tit')!
+    expect(acharPaiCarimbado(tit)).toBeNull()
+  })
+
+  it('nunca devolve o próprio <body>, mesmo que ele tenha (por acidente) o atributo', () => {
+    document.body.setAttribute('data-zk-id', '0')
+    document.body.innerHTML = `<h1 data-zk-id="1" id="tit">x</h1>`
+    const tit = document.getElementById('tit')!
+    expect(acharPaiCarimbado(tit)).toBeNull()
+    document.body.removeAttribute('data-zk-id')
+  })
+
+  it('elemento sem NENHUM ancestral (parentElement null) devolve null sem lançar', () => {
+    const orfao = document.createElement('div')
+    expect(acharPaiCarimbado(orfao)).toBeNull()
+  })
+
+  // FALSIFICABILIDADE — a garantia "nunca sobe além de <body>": um guard
+  // quebrado que continuasse subindo depois de <body> encontraria o
+  // data-zk-id colocado propositalmente em <html> abaixo. A função de
+  // produção para ANTES de examinar <body>, então nunca alcança <html> —
+  // devolve null aqui. A prova real (comentar o guard, ver este teste
+  // falhar, restaurar, ver passar de novo) está documentada com a saída
+  // REAL de `npx vitest run` em .superpowers/sdd/m2/barra-roxa-report.md.
+  it('nunca alcança <html>, mesmo quando ele está carimbado (o guard para ANTES de examinar body)', () => {
+    document.documentElement.setAttribute('data-zk-id', '99')
+    try {
+      document.body.innerHTML = `<h1 data-zk-id="1" id="tit">x</h1>`
+      const tit = document.getElementById('tit')!
+      expect(acharPaiCarimbado(tit)).toBeNull()
+    } finally {
+      document.documentElement.removeAttribute('data-zk-id')
+    }
+  })
+})
+
+describe('acharPrimeiroFilhoCarimbado — navegação "filho" do breadcrumb (M2)', () => {
+  it('desce pro único descendente carimbado', () => {
+    document.body.innerHTML = `<section data-zk-id="1" id="sec"><em data-zk-id="2" id="em">x</em></section>`
+    const sec = document.getElementById('sec')!
+    expect(acharPrimeiroFilhoCarimbado(sec)?.id).toBe('em')
+  })
+
+  it('sem nenhum descendente carimbado, devolve null', () => {
+    document.body.innerHTML = `<section data-zk-id="1" id="sec"><span id="sem-carimbo">x</span></section>`
+    const sec = document.getElementById('sec')!
+    expect(acharPrimeiroFilhoCarimbado(sec)).toBeNull()
+  })
+
+  it('elemento órfão sem filhos devolve null sem lançar', () => {
+    const orfao = document.createElement('div')
+    expect(acharPrimeiroFilhoCarimbado(orfao)).toBeNull()
+  })
+
+  it('CASO PLURAL: múltiplos descendentes carimbados — escolhe o PRIMEIRO em ordem de documento, de forma determinística', () => {
+    document.body.innerHTML = `
+      <section data-zk-id="1" id="sec">
+        <div data-zk-id="10" id="c1">a</div>
+        <div data-zk-id="11" id="c2">b</div>
+        <div data-zk-id="12" id="c3">c</div>
+      </section>`
+    const sec = document.getElementById('sec')!
+    // Repetido várias vezes: o resultado não pode variar entre chamadas —
+    // é a mesma árvore, a mesma busca em pré-ordem, sempre.
+    expect(acharPrimeiroFilhoCarimbado(sec)?.id).toBe('c1')
+    expect(acharPrimeiroFilhoCarimbado(sec)?.id).toBe('c1')
+    expect(acharPrimeiroFilhoCarimbado(sec)?.id).toBe('c1')
+  })
+
+  it('CASO PLURAL, ordem invertida no HTML: continua pegando o PRIMEIRO em ordem de documento, não o "mais raso" nem o de maior data-zk-id', () => {
+    document.body.innerHTML = `
+      <section data-zk-id="1" id="sec">
+        <div id="wrapper"><div data-zk-id="99" id="profundo">a</div></div>
+        <div data-zk-id="5" id="raso">b</div>
+      </section>`
+    const sec = document.getElementById('sec')!
+    // "profundo" vem ANTES de "raso" em ordem de documento (pré-ordem),
+    // mesmo estando mais aninhado — é isso que querySelector garante.
+    expect(acharPrimeiroFilhoCarimbado(sec)?.id).toBe('profundo')
   })
 })

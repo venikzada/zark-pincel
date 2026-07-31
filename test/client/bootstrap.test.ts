@@ -1079,3 +1079,98 @@ describe('duplo-clique — edição de texto no lugar', () => {
     expect(enviado.req).toEqual({ kind: 'text', zkId: 2, texto: 'MEIO NOVO' })
   })
 })
+
+describe('breadcrumb pai/filho (M2) — navegação a partir do painel', () => {
+  it('clicar no <em> de dentro do título e depois em "pai" seleciona o título — mesma seleção que clicar nele diretamente produziria', () => {
+    document.body.innerHTML = `<h1 data-zk-id="1" id="tit" class="titulo">Olá <em data-zk-id="2" id="em" class="destaque">mundo</em></h1>`
+    const em = document.getElementById('em')!
+    const tit = document.getElementById('tit')!
+    const { socket } = criarSocketFalso()
+    const { host, root } = montar({ criarSocket: () => socket })
+
+    // 1. seleciona o <em> diretamente (tem classe própria — elementoSignificativo
+    // não sobe automaticamente pra h1 aqui, é uma seleção real e intencional).
+    document.elementFromPoint = () => em
+    clicarEm(document.body)
+    expect(root.querySelector('.zk-breadcrumb-sel')?.textContent).toBe('#em')
+
+    // 2. clica em "pai" — sem tocar a página, só o painel.
+    const botaoPai = root.getElementById('zk-nav-pai') as HTMLButtonElement
+    expect(botaoPai.disabled, 'há um ancestral carimbado (h1) — o botão precisa estar habilitado').toBe(false)
+    document.elementFromPoint = () => host
+    clicarEm(botaoPai)
+
+    // 3. a seleção virou o título — mesmo breadcrumb que clicar nele diretamente produziria.
+    expect(root.querySelector('.zk-breadcrumb-sel')?.textContent).toBe('#tit')
+
+    // 4. o contorno da página também moveu — reflete a NOVA seleção, não a antiga.
+    const contorno = root.querySelector('.contorno') as HTMLElement
+    const retTit = tit.getBoundingClientRect()
+    expect(contorno.style.display).toBe('block')
+    expect(contorno.style.top).toBe(`${retTit.top}px`)
+  })
+
+  it('do título, "filho" desce pro <em> — e a partir do <em> (sem filhos carimbados) o botão "filho" fica desabilitado', () => {
+    document.body.innerHTML = `<h1 data-zk-id="1" id="tit" class="titulo">Olá <em data-zk-id="2" id="em" class="destaque">mundo</em></h1>`
+    const tit = document.getElementById('tit')!
+    const { socket } = criarSocketFalso()
+    const { host, root } = montar({ criarSocket: () => socket })
+
+    document.elementFromPoint = () => tit
+    clicarEm(document.body)
+    expect(root.querySelector('.zk-breadcrumb-sel')?.textContent).toBe('#tit')
+
+    const botaoFilho = root.getElementById('zk-nav-filho') as HTMLButtonElement
+    expect(botaoFilho.disabled).toBe(false)
+    document.elementFromPoint = () => host
+    clicarEm(botaoFilho)
+
+    expect(root.querySelector('.zk-breadcrumb-sel')?.textContent).toBe('#em')
+
+    // agora no <em>, folha da árvore carimbada — não há pra onde descer.
+    const botaoFilhoDoEm = root.getElementById('zk-nav-filho') as HTMLButtonElement
+    expect(botaoFilhoDoEm.disabled).toBe(true)
+  })
+
+  it('clicar num botão de navegação DESABILITADO não faz nada — sem seleção nova, sem patch, sem erro', () => {
+    document.body.innerHTML = `<h1 data-zk-id="1" id="tit" class="titulo">sem filhos carimbados</h1>`
+    const tit = document.getElementById('tit')!
+    const { socket } = criarSocketFalso()
+    const { host, root } = montar({ criarSocket: () => socket })
+
+    document.elementFromPoint = () => tit
+    clicarEm(document.body)
+
+    const botaoPai = root.getElementById('zk-nav-pai') as HTMLButtonElement
+    const botaoFilho = root.getElementById('zk-nav-filho') as HTMLButtonElement
+    expect(botaoPai.disabled, 'h1 está direto sob body, sem ancestral carimbado').toBe(true)
+    expect(botaoFilho.disabled, 'h1 não tem nenhum descendente carimbado').toBe(true)
+
+    document.elementFromPoint = () => host
+    clicarEm(botaoPai)
+    clicarEm(botaoFilho)
+
+    // a seleção continua a mesma (título) — nenhuma navegação aconteceu.
+    expect(root.querySelector('.zk-breadcrumb-sel')?.textContent).toBe('#tit')
+    expect(socket.send).not.toHaveBeenCalled()
+  })
+
+  it('CASO PLURAL: h1 com múltiplos filhos carimbados — "filho" desce sempre pro mesmo (primeiro em ordem de documento), de forma determinística', () => {
+    document.body.innerHTML = `
+      <section data-zk-id="1" id="sec" class="secao">
+        <em data-zk-id="10" id="e1" class="c1">a</em>
+        <em data-zk-id="11" id="e2" class="c2">b</em>
+        <em data-zk-id="12" id="e3" class="c3">c</em>
+      </section>`
+    const sec = document.getElementById('sec')!
+    const { socket } = criarSocketFalso()
+    const { host, root } = montar({ criarSocket: () => socket })
+
+    document.elementFromPoint = () => sec
+    clicarEm(document.body)
+
+    document.elementFromPoint = () => host
+    clicarEm(root.getElementById('zk-nav-filho')!)
+    expect(root.querySelector('.zk-breadcrumb-sel')?.textContent).toBe('#e1')
+  })
+})

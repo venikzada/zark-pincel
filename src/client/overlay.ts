@@ -118,6 +118,36 @@ export function seletorDe(el: Element): string {
 }
 
 /**
+ * Breadcrumb pai/filho (M2) — sobe do elemento selecionado até o primeiro
+ * ANCESTRAL carimbado (`data-zk-id`), pulando qualquer elemento no meio que
+ * não tenha o atributo (não é editável, não é um destino válido). NUNCA
+ * sobe além de `<body>`: o laço para antes de examinar `document.body`
+ * (`atual !== document.body` falha exatamente quando `atual` é o body, e o
+ * laço termina sem nunca chamar `hasAttribute` nele) — mesmo que `<body>`
+ * por algum acidente tivesse o atributo, esta função nunca o devolveria como
+ * destino de navegação.
+ */
+export function acharPaiCarimbado(el: Element): Element | null {
+  let atual: Element | null = el.parentElement
+  while (atual !== null && atual !== document.body) {
+    if (atual.hasAttribute('data-zk-id')) return atual
+    atual = atual.parentElement
+  }
+  return null
+}
+
+/**
+ * Desce para o PRIMEIRO descendente carimbado, em ORDEM DE DOCUMENTO —
+ * `querySelector` já garante essa ordem nativamente (busca em pré-ordem,
+ * de cima pra baixo, esquerda pra direita), então com múltiplos
+ * `data-zk-id` na subárvore o resultado é sempre o mesmo, determinístico,
+ * não importa a ordem em que os elementos foram inseridos no DOM.
+ */
+export function acharPrimeiroFilhoCarimbado(el: Element): Element | null {
+  return el.querySelector('[data-zk-id]')
+}
+
+/**
  * Envelope enviado ao servidor a cada edição — espelha estruturalmente o
  * `ClientMsg` interno de serve.ts (não importado daqui porque não é
  * exportado por aquele módulo; os dois lados só combinam por JSON).
@@ -514,13 +544,36 @@ export function montarOverlay(root: ShadowRoot, enviar: (m: unknown) => void): O
       ? `<div class="aviso" style="margin-top:8px">${VALUE_NOT_ADJUSTABLE_MESSAGE}</div>`
       : `<div style="margin-top:8px"><button id="menos">A−</button> <button id="mais">A+</button></div>${DICA_TECLADO}`
 
+    // Breadcrumb pai/filho (M2): sobe pro primeiro ANCESTRAL carimbado (nunca
+    // além de <body>) ou desce pro primeiro DESCENDENTE carimbado em ordem de
+    // documento — ver acharPaiCarimbado/acharPrimeiroFilhoCarimbado. Cada
+    // botão nasce `disabled` quando não há destino, em vez de escondido —
+    // o usuário vê que a navegação existe mesmo quando não há pra onde ir.
+    const paiCarimbado = acharPaiCarimbado(elAtual)
+    const filhoCarimbado = acharPrimeiroFilhoCarimbado(elAtual)
+    const breadcrumb = `
+      <div class="zk-breadcrumb">
+        <span class="zk-breadcrumb-sel">${seletorDe(elAtual)}</span>
+        <span class="zk-breadcrumb-nav">
+          <button type="button" id="zk-nav-pai" ${paiCarimbado ? '' : 'disabled'}>↰ pai</button>
+          <button type="button" id="zk-nav-filho" ${filhoCarimbado ? '' : 'disabled'}>filho ↳</button>
+        </span>
+      </div>`
+
     painel.innerHTML = `
       ${mensagem}
-      <div><b>${seletorDe(elAtual)}</b></div>
+      ${breadcrumb}
       <div>font-size: ${atualFontSize}</div>
       <div>regra: ${govAtual ? govAtual.selector : '(nenhuma — vai criar)'}</div>
       <div>${mediaAtual ? `● ${mediaAtual}` : '● desktop (regra base)'}</div>
       ${controles}`
+
+    root.getElementById?.('zk-nav-pai')?.addEventListener('click', () => {
+      if (paiCarimbado) selecionarElemento(paiCarimbado)
+    })
+    root.getElementById?.('zk-nav-filho')?.addEventListener('click', () => {
+      if (filhoCarimbado) selecionarElemento(filhoCarimbado)
+    })
 
     // Barra de ferramentas nova (cor, resto da tipografia, espaçamento) —
     // reconstruída do zero a cada render (o `innerHTML` de cima já limpou o
@@ -559,6 +612,31 @@ export function montarOverlay(root: ShadowRoot, enviar: (m: unknown) => void): O
     root.getElementById?.('menos')?.addEventListener('click', () => enviarPasso(-PASSO_BASE))
   }
 
+  /**
+   * Seleciona `el` como se o usuário tivesse clicado nele diretamente —
+   * atualiza o contorno na página, o estado interno (`alvo`/`govAtual`/
+   * `mediaAtual`) e o painel. Usado tanto pelo clique normal (`aoClicar`)
+   * quanto pela navegação pai/filho do breadcrumb (M2): a MESMA função nos
+   * dois casos garante que navegar produz exatamente o mesmo resultado que
+   * clicar produziria — não uma segunda implementação que pode divergir.
+   */
+  const selecionarElemento = (el: Element): void => {
+    confirmPendente = false
+    limparDestaques()
+
+    alvo = el
+    mediaAtual = activeMedia(rules)
+    govAtual = resolveGoverning(el, 'font-size', rules, mediaAtual)
+
+    const r = el.getBoundingClientRect()
+    Object.assign(contorno.style, {
+      display: 'block', top: `${r.top}px`, left: `${r.left}px`,
+      width: `${r.width}px`, height: `${r.height}px`,
+    })
+
+    renderizarSelecao()
+  }
+
   const aoMoverMouse = (e: MouseEvent): void => {
     const sob = document.elementFromPoint(e.clientX, e.clientY)
     // document.elementFromPoint faz retarget para o HOST quando o ponto cai
@@ -582,23 +660,19 @@ export function montarOverlay(root: ShadowRoot, enviar: (m: unknown) => void): O
     e.preventDefault()
     e.stopPropagation()
 
-    // Trocar de seleção abandona qualquer diálogo pendente — os destaques da
-    // regra anterior não fazem mais sentido nenhum na tela.
-    confirmPendente = false
-    limparDestaques()
-
     const el = escolherAlvo(sob, window.innerWidth * window.innerHeight, { x: e.clientX, y: e.clientY })
     const pode = selecionavel(el)
     if (!pode.ok) {
+      // Trocar de seleção (mesmo pra uma recusa) abandona qualquer diálogo
+      // pendente — os destaques da regra anterior não fazem mais sentido.
+      confirmPendente = false
+      limparDestaques()
       painel.innerHTML = `<span class="aviso">${pode.motivo}</span>`
       alvo = null
       return
     }
 
-    alvo = el
-    mediaAtual = activeMedia(rules)
-    govAtual = resolveGoverning(el, 'font-size', rules, mediaAtual)
-    renderizarSelecao()
+    selecionarElemento(el)
   }
   document.addEventListener('click', aoClicar, true)
 

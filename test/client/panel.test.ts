@@ -313,3 +313,122 @@ describe('ergonomia — grupos colapsáveis, só o relevante abre sozinho', () =
     expect(cor2.open, 'a barra deveria lembrar que o usuário abriu Cor manualmente').toBe(true)
   })
 })
+
+describe('slider (M2) — grava só ao soltar, nunca a cada arrasto', () => {
+  // A GARANTIA CENTRAL do slider: arrastar dispara dezenas de 'input' (um por
+  // frame de movimento do ponteiro) — se cada um virasse um patch, um único
+  // arraste geraria dezenas de commits git. Este teste simula um arrasto
+  // realista (três 'input' seguidos) e prova que ZERO patches saem até o
+  // 'change' (soltar o mouse/dedo) — e que exatamente UM patch sai então.
+  it('três eventos "input" seguidos de um "change": zero patches durante o arrasto, exatamente um ao soltar', () => {
+    document.body.innerHTML = `<div class="alvo" id="d">x</div>`
+    const el = document.getElementById('d')!
+    const rules: StampedRule[] = [{ selector: '.alvo', media: null, props: ['margin-top'], values: { 'margin-top': '10px' } }]
+    const { ctx, enviados } = montarContexto(el, rules)
+
+    const root = document.createElement('div').attachShadow({ mode: 'open' })
+    root.append(montarPainel(root, ctx))
+
+    const slider = root.querySelector('[data-prop="margin-top"] .zk-slider') as HTMLInputElement
+    expect(slider, 'margin-top declarou faixa em spacing.ts — o slider precisa existir').not.toBeNull()
+
+    for (const posicao of ['20', '25', '30']) {
+      slider.value = posicao
+      slider.dispatchEvent(new Event('input'))
+    }
+    // Durante o arrasto: preview local (o valor aparece), mas NENHUM patch saiu.
+    expect(enviados, 'nenhum patch deve sair enquanto o usuário ainda está arrastando').toHaveLength(0)
+    const valorAtual = root.querySelector('[data-prop="margin-top"] .zk-valor')!
+    expect(valorAtual.textContent).toBe('30px')   // preview já reflete a última posição
+
+    slider.dispatchEvent(new Event('change'))
+    expect(enviados, 'soltar (change) grava exatamente UM patch, não um por "input"').toHaveLength(1)
+    expect(enviados[0]).toMatchObject({ kind: 'style', prop: 'margin-top', value: '30px' })
+  })
+
+  it('mover o slider sem nunca soltar (só "input") não grava patch nenhum', () => {
+    document.body.innerHTML = `<div class="alvo" id="d">x</div>`
+    const el = document.getElementById('d')!
+    const rules: StampedRule[] = [{ selector: '.alvo', media: null, props: ['gap'], values: { gap: '8px' } }]
+    const { ctx, enviados } = montarContexto(el, rules)
+
+    const root = document.createElement('div').attachShadow({ mode: 'open' })
+    root.append(montarPainel(root, ctx))
+
+    const slider = root.querySelector('[data-prop="gap"] .zk-slider') as HTMLInputElement
+    for (let i = 0; i < 12; i++) {
+      slider.value = String(10 + i)
+      slider.dispatchEvent(new Event('input'))
+    }
+    expect(enviados).toHaveLength(0)
+  })
+})
+
+describe('slider (M2) — respeita a notação do autor', () => {
+  it('valor declarado em rem: soltar o slider preserva "rem", nunca converte pra px', () => {
+    document.body.innerHTML = `<div class="alvo" id="d">x</div>`
+    const el = document.getElementById('d')!
+    // 1rem, calibrado contra a mesma tabela de escala que o passo aditivo já
+    // usa (ESCALA_POR_UNIDADE): 1rem equivale a 16 "px de referência" —
+    // mesmo cálculo que faz '1rem' + passo(4px) virar '1.25rem' no teste de
+    // "passo respeita a unidade do autor", acima.
+    const rules: StampedRule[] = [{ selector: '.alvo', media: null, props: ['margin-top'], values: { 'margin-top': '1rem' } }]
+    const { ctx, enviados } = montarContexto(el, rules)
+
+    const root = document.createElement('div').attachShadow({ mode: 'open' })
+    root.append(montarPainel(root, ctx))
+
+    const slider = root.querySelector('[data-prop="margin-top"] .zk-slider') as HTMLInputElement
+    slider.value = '20'   // +4px-equivalente = +0.25rem
+    slider.dispatchEvent(new Event('change'))
+
+    expect(enviados).toHaveLength(1)
+    expect(enviados[0]).toMatchObject({ prop: 'margin-top', value: '1.25rem' })
+  })
+
+  it('valor declarado em clamp(): soltar o slider preserva "clamp(...)" com os três argumentos, nunca achata pra um número só', () => {
+    document.body.innerHTML = `<div class="alvo" id="d">x</div>`
+    const el = document.getElementById('d')!
+    // Computado "resolvido" fake (happy-dom não calcula clamp/vw de verdade —
+    // o mesmo truque que aceitacao-chrome.test.ts precisa de um Chrome real
+    // pra evitar; aqui simulamos via estilo inline, como o resto da suíte
+    // happy-dom já faz para "computado").
+    el.style.marginTop = '20px'
+    const rules: StampedRule[] = [
+      { selector: '.alvo', media: null, props: ['margin-top'], values: { 'margin-top': 'clamp(10px, 5vw, 30px)' } },
+    ]
+    const { ctx, enviados } = montarContexto(el, rules)
+
+    const root = document.createElement('div').attachShadow({ mode: 'open' })
+    root.append(montarPainel(root, ctx))
+
+    const linha = root.querySelector('[data-prop="margin-top"]')!
+    // clamp não tem passo aditivo com leitura óbvia — sem botões A−/A+, só o slider.
+    expect(linha.querySelector('.zk-menos')).toBeNull()
+    expect(linha.querySelector('.zk-mais')).toBeNull()
+    expect(linha.querySelector('.aviso')).toBeNull()   // clamp não é "bloqueado": tem o slider
+
+    const slider = linha.querySelector('.zk-slider') as HTMLInputElement
+    expect(slider).not.toBeNull()
+
+    slider.value = '40'   // dobra o computado (20 -> 40): fator 2
+    slider.dispatchEvent(new Event('change'))
+
+    expect(enviados).toHaveLength(1)
+    expect(enviados[0]).toMatchObject({ prop: 'margin-top', value: 'clamp(20px, 10vw, 60px)' })
+  })
+
+  it('calc()/var(): continua bloqueado — nenhum slider aparece (não tem "escala" nem "passo" com leitura segura)', () => {
+    document.body.innerHTML = `<div class="alvo" id="d">x</div>`
+    const el = document.getElementById('d')!
+    const rules: StampedRule[] = [{ selector: '.alvo', media: null, props: ['margin-top'], values: { 'margin-top': 'calc(1rem + 2px)' } }]
+    const { ctx } = montarContexto(el, rules)
+
+    const root = document.createElement('div').attachShadow({ mode: 'open' })
+    root.append(montarPainel(root, ctx))
+
+    const linha = root.querySelector('[data-prop="margin-top"]')!
+    expect(linha.querySelector('.zk-slider')).toBeNull()
+    expect(linha.querySelector('.aviso')).not.toBeNull()
+  })
+})
