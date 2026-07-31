@@ -955,6 +955,16 @@ describe.skipIf(!chromePath)('aceitação em Chrome real (CDP) — painel, sele�
 
     /** Faz o fluxo completo (clicar no elemento, escrever o pedido, clicar em "Pedir pra IA") e devolve o JSON gravado + a linha de confirmação mostrada no painel. */
     const pedirHandoffPara = async (seletorDoAlvo: string, pedido: string): Promise<{ json: Record<string, unknown>; linhaNoPainel: string; arquivo: string }> => {
+      // Limpa qualquer seleção/estado deixado por um teste anterior ANTES de
+      // rolar: a barra (M2) cresceu (breadcrumb + sliders) e, com uma seleção
+      // anterior ainda aberta num canto, pode cobrir uma área grande da
+      // viewport — inclusive o card que este teste está prestes a rolar até
+      // o centro da tela. `Escape` sem seleção não faz nada (aoTeclado only
+      // age com `alvo` presente), então é seguro chamar sempre, mesmo no
+      // primeiro teste deste describe. Isso não muda NENHUMA asserção deste
+      // teste — só garante que `scrollIntoViewAndSettle` consegue medir o
+      // card sem a barra de uma seleção anterior no caminho.
+      await pressKey(cdp, 'Escape')
       await scrollIntoViewAndSettle(cdp, seletorDoAlvo)
       const ponto = await evaluate<{ x: number; y: number } | null>(cdp, RETANGULO_DE(seletorDoAlvo))
       expect(ponto, `não achei ${seletorDoAlvo} na página servida`).not.toBeNull()
