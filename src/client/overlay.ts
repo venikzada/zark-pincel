@@ -187,6 +187,7 @@ export type ServerMsg =
   | { type: 'conflict' }
   | { type: 'error'; message: string }
   | { type: 'handoff-ok'; linha: string; arquivo: string; prompt: string }
+  | { type: 'diff-ok'; git: boolean; texto: string }
 
 /**
  * Guarda de tipo real na fronteira que recebe dado do WebSocket (mensagem do
@@ -220,6 +221,8 @@ function ehRespostaServidor(v: unknown): v is ServerMsg {
       return typeof m.message === 'string'
     case 'handoff-ok':
       return typeof m.linha === 'string' && typeof m.arquivo === 'string' && typeof m.prompt === 'string'
+    case 'diff-ok':
+      return typeof m.git === 'boolean' && typeof m.texto === 'string'
     default:
       return false
   }
@@ -347,6 +350,7 @@ export function montarOverlay(root: ShadowRoot, enviar: (m: unknown) => void): O
        a seleção atual e o estado de cada grupo sobrevivem intactos. */
     .painel.zk-recolhida { width: var(--zk-aba); }
     .painel.zk-recolhida .zk-conteudo,
+    .painel.zk-recolhida .zk-estado,
     .painel.zk-recolhida .zk-cabecalho-info { display: none; }
     /* Na aba estreita o botão ocupa a largura toda — sem isso ele estoura a
        aba (padding lateral próprio) e parte da área clicável dele fica FORA
@@ -447,6 +451,28 @@ export function montarOverlay(root: ShadowRoot, enviar: (m: unknown) => void): O
 
     .zk-ia { display: flex; flex-direction: column; gap: 10px; margin-top: 6px; }
     .zk-ia-tx { font: inherit; font-size: 13px; background: var(--zk-bg); color: var(--zk-texto); border: 1px solid var(--zk-linha); border-radius: var(--zk-raio); padding: 10px; resize: vertical; min-height: 64px; }
+    /* FAIXA DE ESTADO — permanente, no rodapé da barra. A ferramenta grava a
+       cada edição; o que faltava era EVIDÊNCIA. Aqui ficam o nome do arquivo
+       em edição (visível desde antes da primeira edição), a hora da última
+       gravação, o contador da sessão, o aviso do git quando houver, e o
+       botão "Ver alterações" — que pede ao servidor o git diff do arquivo
+       desde o início da sessão. Um botão "salvar" seria mentira: não existe
+       nada pendente pra salvar. */
+    .zk-estado { flex: 0 0 auto; border-top: 1px solid var(--zk-linha); background: var(--zk-superficie);
+                 padding: 10px 18px; font-size: 12px; color: var(--zk-texto-dim);
+                 display: flex; flex-direction: column; gap: 8px; }
+    .zk-estado-linha { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+    .zk-estado-txt { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+                     font-family: var(--zk-fonte-mono); }
+    .zk-estado-salvo { color: var(--zk-texto); }
+    .zk-estado button { flex: 0 0 auto; padding: 4px 10px; font-size: 12px; min-height: 28px;
+                        background: transparent; color: var(--zk-texto); border: 1px solid var(--zk-linha); }
+    .zk-estado button:hover { background: var(--zk-bg); }
+    .zk-diff { font: 12px/1.5 var(--zk-fonte-mono); background: var(--zk-bg); color: var(--zk-texto);
+               border: 1px solid var(--zk-linha); border-radius: var(--zk-raio); padding: 10px;
+               height: 160px; width: 100%; box-sizing: border-box; resize: vertical;
+               overflow: auto; white-space: pre; }
+
     /* saída do handoff: o PROMPT em destaque (o dono quer VER o que vai
        colar na IA) e, abaixo, a referência curta ao JSON da fila como
        segunda opção pra quem usa Claude Code na mesma pasta. */
@@ -477,13 +503,58 @@ export function montarOverlay(root: ShadowRoot, enviar: (m: unknown) => void): O
   const conteudo = document.createElement('div')
   conteudo.className = 'zk-conteudo'
 
-  painel.append(cabecalho, conteudo)
+  // Terceiro irmão (flex: 0 0 auto, como o cabeçalho): fica parado no rodapé
+  // enquanto só o `.zk-conteudo` rola. Por isso a faixa de estado nunca sai
+  // da vista, por mais que a barra esteja rolada.
+  const estado = document.createElement('div')
+  estado.className = 'zk-estado'
+
+  painel.append(cabecalho, conteudo, estado)
   root.append(style, contorno, painel)
 
   let alvo: Element | null = null
   let govAtual: Governing | null = null
   let mediaAtual: string | null = null
   let recolhida = false
+
+  // Estado da SESSÃO, mostrado na faixa do rodapé. Nada disto é "pendente":
+  // a edição já está no disco quando o `ok` chega — estes valores são o
+  // recibo dela.
+  const arquivoEmEdicao = (window as unknown as { __ZK_ARQUIVO?: string }).__ZK_ARQUIVO || '(arquivo)'
+  let edicoesDaSessao = 0
+  let horaDaUltimaGravacao: string | null = null
+  let avisoGitDaSessao: string | null = null
+  /** Texto do último "Ver alterações" — `null` enquanto o usuário não pediu. */
+  let textoDoDiff: string | null = null
+
+  /** HH:MM local — o usuário confere contra o relógio dele, não contra um ISO. */
+  const horaAgora = (): string => {
+    const d = new Date()
+    return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
+  }
+
+  /**
+   * (Re)desenha a faixa de estado. É a resposta ao "quero ter certeza que
+   * ficou salvo": em vez de um botão de salvar que não teria o que salvar,
+   * mostra QUAL arquivo, QUANDO foi a última gravação, QUANTAS edições
+   * saíram nesta sessão — e oferece a prova concreta (o diff).
+   */
+  const renderizarEstado = (): void => {
+    const plural = edicoesDaSessao === 1 ? 'edição' : 'edições'
+    const resumo = horaDaUltimaGravacao === null
+      ? `nenhuma edição ainda · ${arquivoEmEdicao}`
+      : `✓ salvo · ${arquivoEmEdicao} · ${horaDaUltimaGravacao} · ${edicoesDaSessao} ${plural}`
+
+    estado.innerHTML = `
+      <div class="zk-estado-linha">
+        <span class="zk-estado-txt${horaDaUltimaGravacao ? ' zk-estado-salvo' : ''}">${escaparHtml(resumo)}</span>
+        <button type="button" id="zk-ver-alteracoes">Ver alterações</button>
+      </div>
+      ${avisoGitDaSessao ? `<div class="aviso">${escaparHtml(avisoGitDaSessao)}</div>` : ''}
+      ${textoDoDiff === null ? '' : `<textarea class="zk-diff" id="zk-diff" readonly spellcheck="false">${escaparHtml(textoDoDiff)}</textarea>`}`
+
+    root.getElementById?.('zk-ver-alteracoes')?.addEventListener('click', () => enviar({ type: 'diff' }))
+  }
 
   /** Escreve no corpo rolável — o cabeçalho fixo continua onde está. */
   const definirConteudo = (html: string): void => { conteudo.innerHTML = html }
@@ -533,9 +604,12 @@ export function montarOverlay(root: ShadowRoot, enviar: (m: unknown) => void): O
     renderizarCabecalho()
   }
 
-  // Estado inicial: sem seleção, cabeçalho com o botão de recolher já ativo.
+  // Estado inicial: sem seleção, cabeçalho com o botão de recolher já ativo,
+  // e a faixa de estado já dizendo qual arquivo está em edição — antes de
+  // qualquer edição acontecer.
   renderizarCabecalho()
   definirConteudo(CONTEUDO_VAZIO)
+  renderizarEstado()
 
   // Guarda o último patch efetivamente enviado — precisa para (1) reenviar
   // com confirmMultiple:true/onlyThis:true quando o servidor pede confirmação
@@ -998,6 +1072,14 @@ export function montarOverlay(root: ShadowRoot, enviar: (m: unknown) => void): O
           }
         }
 
+        // Recibo da gravação que ACABOU de acontecer no disco — a faixa do
+        // rodapé é a única parte da barra que sobrevive a trocar de seleção,
+        // então é nela que o histórico da sessão se acumula.
+        edicoesDaSessao++
+        horaDaUltimaGravacao = horaAgora()
+        avisoGitDaSessao = msg.avisoGit ?? null
+        renderizarEstado()
+
         const avisoGit = msg.avisoGit ? `<div class="aviso">${msg.avisoGit}</div>` : ''
         const plural = msg.targets === 1 ? '' : 's'
         const confirmacao = `<div>✓ salvo (${msg.targets} elemento${plural})</div>${avisoGit}`
@@ -1041,6 +1123,15 @@ export function montarOverlay(root: ShadowRoot, enviar: (m: unknown) => void): O
       case 'error':
         definirConteudo(`<span class="aviso">${msg.message}</span>`)
         break
+
+      case 'diff-ok': {
+        // O servidor manda UM texto pronto (o diff de verdade, ou a
+        // explicação de por que não há histórico) — a barra só exibe. Sem
+        // duas versões da mesma frase em dois lugares.
+        textoDoDiff = msg.texto
+        renderizarEstado()
+        break
+      }
 
       case 'handoff-ok': {
         // DUAS saídas (o pedido do dono depois de testar): o PROMPT COMPLETO

@@ -36,10 +36,15 @@ interface LocatedElement {
 
 /**
  * Produz a cópia SERVIDA do documento: cada elemento ganha data-zk-id e a
- * página recebe __ZK_RULES + __ZK_SHA + o overlay.
+ * página recebe __ZK_RULES + __ZK_SHA + __ZK_ARQUIVO + o overlay.
  * Nada disso toca o disco — o carimbo só existe nesta string.
+ *
+ * `arquivo` é o NOME (basename) do arquivo em edição — a barra o mostra na
+ * faixa de estado desde o primeiro instante, antes de qualquer edição, pra
+ * que o usuário saiba em que arquivo está mexendo. Só o basename: o caminho
+ * completo da máquina dele não tem por que ir parar no HTML servido.
  */
-export function stamp(ctx: DocContext, overlayScript: string): Stamped {
+export function stamp(ctx: DocContext, overlayScript: string, arquivo = ''): Stamped {
   const ms = new MagicString(ctx.html)
 
   const elementos = CSSselect.selectAll(
@@ -77,10 +82,12 @@ export function stamp(ctx: DocContext, overlayScript: string): Stamped {
   // silêncio.
   const rulesJson = JSON.stringify(rules).replace(/</g, '\\u003c')
   const shaJson = JSON.stringify(ctx.sha).replace(/</g, '\\u003c')
+  const arquivoJson = JSON.stringify(arquivo).replace(/</g, '\\u003c')
 
   const payload = `<script>
 window.__ZK_RULES = ${rulesJson};
 window.__ZK_SHA = ${shaJson};
+window.__ZK_ARQUIVO = ${arquivoJson};
 </script>
 <script type="module">
 ${overlayScript}

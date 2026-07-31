@@ -30,6 +30,41 @@ function repoRoot(dir: string): string | null {
   }
 }
 
+/**
+ * SHA do HEAD do repo que contém `dir` — a MARCA D'ÁGUA de onde a sessão do
+ * pincel começou. `null` quando não há repo ou quando o repo ainda não tem
+ * nenhum commit (repo recém-criado, `HEAD` não resolve).
+ */
+export function headSha(dir: string): string | null {
+  try {
+    return git(dir, ['rev-parse', 'HEAD']).trim()
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Diff do ARQUIVO desde `base` (o commit em que a sessão começou) até o
+ * estado atual da árvore de trabalho. É a evidência concreta de que as
+ * edições foram pro disco — e por que precisa de `base` em vez de um
+ * `git diff` seco: com o git ligado, cada edição já vira um commit, então o
+ * diff da árvore contra o índice é SEMPRE vazio e não provaria nada.
+ *
+ * Com `base` nulo (repo sem commit nenhum), cai no diff da árvore de
+ * trabalho — é o máximo que existe pra comparar ali, e o texto vazio é
+ * resposta honesta, não erro.
+ *
+ * Mesma canonicalização de caminho de `commitEdit` (I5): `dir` pode ser uma
+ * subpasta do repo.
+ */
+export function diffSince(dir: string, file: string, base: string | null): string {
+  const dirReal = realpathSync(dir)
+  const raiz = repoRoot(dirReal) ?? dirReal
+  const arquivoRelativoARaiz = relative(raiz, resolve(dirReal, file))
+  const args = base ? ['diff', base, '--', arquivoRelativoARaiz] : ['diff', '--', arquivoRelativoARaiz]
+  return git(raiz, args)
+}
+
 /** Só deve ser chamado depois de o usuário confirmar. Ver Task 11. */
 export function initRepo(dir: string): void {
   git(dir, ['init'])

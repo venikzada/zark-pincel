@@ -7,6 +7,28 @@ import { stamp } from '../../src/server/stamp.js'
 const path = (n: string) => fileURLToPath(new URL(`../fixtures/${n}`, import.meta.url))
 
 describe('stamp', () => {
+  /**
+   * A faixa de estado da barra mostra QUAL arquivo está em edição desde o
+   * primeiro instante, antes de qualquer edição — e ela só sabe disso porque
+   * o documento servido carrega o nome. Só o basename: o caminho da máquina
+   * do usuário não tem por que ir parar no HTML servido.
+   */
+  it('injeta __ZK_ARQUIVO com o nome do arquivo em edição', () => {
+    const ctx = load(path('minimo.html'))
+    const s = stamp(ctx, '/* overlay */', 'index.html')
+
+    expect(s.html).toContain('window.__ZK_ARQUIVO = "index.html";')
+    expect(readFileSync(path('minimo.html'), 'utf8')).not.toContain('__ZK_ARQUIVO')   // nada disso toca o disco
+  })
+
+  it('escapa "<" no nome do arquivo — um nome hostil não fecha a tag <script> mais cedo', () => {
+    const ctx = load(path('minimo.html'))
+    const s = stamp(ctx, '/* overlay */', '</script><b>x.html')
+
+    expect(s.html).not.toContain('__ZK_ARQUIVO = "</script>')
+    expect(s.html).toContain('\\u003c/script>')
+  })
+
   it('carimba data-zk-id em todo elemento do body', () => {
     const ctx = load(path('minimo.html'))
     const s = stamp(ctx, '/* overlay */')

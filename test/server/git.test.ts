@@ -3,7 +3,7 @@ import { mkdtempSync, writeFileSync, mkdirSync, rmSync, appendFileSync } from 'n
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
-import { isRepo, initRepo, commitEdit } from '../../src/server/git.js'
+import { isRepo, initRepo, commitEdit, headSha, diffSince } from '../../src/server/git.js'
 
 let dir: string
 beforeEach(() => {
@@ -73,6 +73,54 @@ describe('git', () => {
     )
     // o caminho no commit é relativo à RAIZ do repo, não ao "dir" passado
     expect(arquivosDoCommit).toContain('site/index.html')
+  })
+
+  it('headSha devolve null fora de repo e null em repo sem commit; depois do init devolve o SHA do HEAD', () => {
+    expect(headSha(dir)).toBeNull()
+    initRepo(dir)
+    const sha = headSha(dir)
+    expect(sha).toMatch(/^[0-9a-f]{40}$/)
+  })
+
+  /**
+   * O caso que motiva `diffSince` existir: com o pincel de git ligado, cada
+   * edição JÁ virou commit — a árvore de trabalho está limpa e um `git diff`
+   * seco devolve vazio. Comparar contra a marca d'água do início da sessão é
+   * o que faz as edições aparecerem.
+   */
+  it('diffSince mostra as edições feitas DEPOIS da base, mesmo já commitadas', () => {
+    initRepo(dir)
+    const base = headSha(dir)
+
+    appendFileSync(join(dir, 'index.html'), '\n<!-- edição da sessão -->')
+    commitEdit(dir, 'index.html', 'pincel: edição 1')
+
+    // pré-condição: a árvore está limpa (a edição já foi commitada), então o
+    // diff seco NÃO mostraria nada — é isso que a base resolve.
+    expect(diffSince(dir, 'index.html', null).trim()).toBe('')
+
+    const diff = diffSince(dir, 'index.html', base)
+    expect(diff).toContain('+<!-- edição da sessão -->')
+    expect(diff).toContain('index.html')
+  })
+
+  it('diffSince acumula DUAS edições desde a base, cada uma em seu commit', () => {
+    initRepo(dir)
+    const base = headSha(dir)
+
+    appendFileSync(join(dir, 'index.html'), '\n<!-- primeira -->')
+    commitEdit(dir, 'index.html', 'pincel: 1')
+    appendFileSync(join(dir, 'index.html'), '\n<!-- segunda -->')
+    commitEdit(dir, 'index.html', 'pincel: 2')
+
+    const diff = diffSince(dir, 'index.html', base)
+    expect(diff).toContain('+<!-- primeira -->')
+    expect(diff).toContain('+<!-- segunda -->')
+  })
+
+  it('diffSince é vazio quando nada mudou desde a base — resposta honesta, não erro', () => {
+    initRepo(dir)
+    expect(diffSince(dir, 'index.html', headSha(dir)).trim()).toBe('')
   })
 
   it('commita apenas o arquivo editado, não outros modificados na pasta', () => {

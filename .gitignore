@@ -1,9 +1,11 @@
 node_modules/
 dist/
-research/*/node_modules/
+*.tgz
 .zark-pincel/
 .superpowers/
-research/ClickDeck/
-research/ProjectVisBug/
-research/stagewise/
-research/open-design/
+
+# Material de estudo: cada subpasta de research/ é um repositório de
+# terceiros clonado à mão. Nada disso é versionado aqui nem publicado no
+# pacote — só as anotações em research/_reports/, que já estão rastreadas.
+research/*/
+!research/_reports/

@@ -6,7 +6,7 @@ import { stamp } from './stamp.js'
 import { Editor } from './apply.js'
 import { decide, execute, type PatchRequest } from './policy.js'
 import { writeAtomic, ShaConflictError } from './write.js'
-import { commitEdit, isRepo } from './git.js'
+import { commitEdit, isRepo, headSha, diffSince } from './git.js'
 import { gravarPedido, linhaDoElemento, htmlDoFonte } from './handoff-store.js'
 import { buildPrompt } from './prompt.js'
 import type { ContextoElemento, RegraQueBate } from '../client/handoff.js'
@@ -95,6 +95,22 @@ function ehHandoffMsg(v: unknown): v is HandoffMsg {
 }
 
 /**
+ * "Ver alterações" (evidência de gravação): o cliente pede o `git diff` do
+ * arquivo desde o commit em que a SESSÃO começou. Mensagem sem nenhum campo
+ * além do tipo — e ainda assim com guarda PRÓPRIA, exatamente como
+ * `ehHandoffMsg`: `ehPatch` continua exigindo tudo o que já exigia, nada
+ * aqui a afrouxa.
+ */
+interface DiffMsg {
+  type: 'diff'
+}
+
+function ehDiffMsg(v: unknown): v is DiffMsg {
+  if (typeof v !== 'object' || v === null) return false
+  return (v as Record<string, unknown>).type === 'diff'
+}
+
+/**
  * Guarda de tipo real (não cast) na fronteira que recebe dado da rede.
  * Os `as Record<string, unknown>` internos são estreitamentos legítimos:
  * só acontecem depois de já termos confirmado via `typeof` que o valor é
@@ -133,15 +149,20 @@ function ehPatch(v: unknown): v is ClientMsg {
 export async function serve(opts: ServeOptions): Promise<PincelServer> {
   const dir = dirname(opts.file)
   const usarGit = opts.useGit !== false && isRepo(dir)
+  // Marca d'água de onde esta SESSÃO começou — é contra ela que "Ver
+  // alterações" compara. Com o git ligado cada edição já vira commit, então
+  // um `git diff` seco daria sempre vazio e não provaria nada.
+  const shaGitDaSessao = usarGit ? headSha(dir) : null
+  const arquivoEditado = basename(opts.file)
   let ctx: DocContext = load(opts.file)
 
   const http: Server = createServer((req, res) => {
     if (req.url === '/__zk/state') {
       res.writeHead(200, { 'content-type': 'application/json' })
-      res.end(JSON.stringify({ sha: ctx.sha, file: basename(opts.file) }))
+      res.end(JSON.stringify({ sha: ctx.sha, file: arquivoEditado }))
       return
     }
-    const { html } = stamp(ctx, opts.overlayScript)
+    const { html } = stamp(ctx, opts.overlayScript, arquivoEditado)
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
     res.end(html)
   })
@@ -187,7 +208,7 @@ export async function serve(opts: ServeOptions): Promise<PincelServer> {
           // outra; a barra mostra as duas, com o prompt em destaque.
           const prompt = buildPrompt({
             pedido: parsed.pedido,
-            arquivo: basename(opts.file),
+            arquivo: arquivoEditado,
             linhaNoArquivo,
             ctx: contextoCompleto,
           })
@@ -195,6 +216,34 @@ export async function serve(opts: ServeOptions): Promise<PincelServer> {
         } catch (e) {
           const message = e instanceof Error ? e.message : String(e)
           ws.send(JSON.stringify({ type: 'error', message }))
+        }
+        return
+      }
+
+      if (ehDiffMsg(parsed)) {
+        // A resposta traz UM texto pronto pra mostrar: o diff de verdade, ou
+        // a explicação de por que não há um. O booleano `git` diz qual dos
+        // dois é — a barra não precisa inventar texto nenhum, e nunca há
+        // duas versões da mesma frase em dois lugares.
+        if (!usarGit) {
+          ws.send(JSON.stringify({
+            type: 'diff-ok',
+            git: false,
+            texto: 'o git está desligado nesta sessão, então não há histórico pra comparar — '
+              + 'suas edições foram gravadas no arquivo mesmo assim. Pra ligar o histórico (e poder desfazer), '
+              + 'rode `git init` na pasta do projeto e reabra o ZARK Pincel.',
+          }))
+          return
+        }
+        try {
+          const bruto = diffSince(dir, arquivoEditado, shaGitDaSessao)
+          const texto = bruto.trim() === ''
+            ? `nenhuma alteração em ${arquivoEditado} desde que esta sessão começou.`
+            : bruto
+          ws.send(JSON.stringify({ type: 'diff-ok', git: true, texto }))
+        } catch (e) {
+          const message = e instanceof Error ? e.message : String(e)
+          ws.send(JSON.stringify({ type: 'error', message: `não consegui ler o histórico do git: ${message}` }))
         }
         return
       }
