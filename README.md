@@ -22,16 +22,21 @@ O ZARK Pincel faz o contrário. Ele lê o CSS da página, descobre qual regra go
 
 ## Instalação e uso
 
+Instale direto do GitHub:
+
 ```bash
-npx zark-pincel caminho/do/index.html
+npm install -g github:venikzada/zark-pincel
 ```
 
-Isso baixa e roda sem instalar nada permanentemente. Se preferir ter o comando sempre à mão:
+Depois é só apontar para qualquer HTML da sua máquina:
 
 ```bash
-npm install -g zark-pincel
 zark-pincel caminho/do/index.html
 ```
+
+> O pacote ainda **não está publicado no npm**, então `npx zark-pincel` não funciona por enquanto. Quando estiver, os comandos passam a ser `npx zark-pincel arquivo.html` ou `npm install -g zark-pincel`.
+
+Para atualizar depois, rode o mesmo comando de instalação — ele puxa a versão mais recente.
 
 O terminal imprime o endereço local (`http://localhost:PORTA`) e abre o navegador nele. Deixe o terminal aberto enquanto edita — é ele que grava no arquivo.
 
