@@ -1,15 +1,25 @@
 {
   "name": "zark-pincel",
   "version": "0.1.0",
-  "private": true,
+  "description": "Editor visual local para HTML estático: grava cada ajuste no arquivo fonte, na regra CSS certa e dentro do @media certo.",
+  "license": "MIT",
+  "author": "ZARK",
   "type": "module",
   "engines": { "node": ">=20" },
+  "bin": { "zark-pincel": "dist/cli.js" },
+  "files": ["dist/", "README.md", "LICENSE", "third_party/"],
+  "repository": { "type": "git", "url": "git+https://github.com/<CONTA>/zark-pincel.git" },
+  "bugs": { "url": "https://github.com/<CONTA>/zark-pincel/issues" },
+  "homepage": "https://github.com/<CONTA>/zark-pincel#readme",
+  "keywords": ["editor-visual", "html", "css", "no-code", "zark"],
   "scripts": {
+    "build": "node scripts/build.mjs",
     "test": "vitest run",
     "test:watch": "vitest",
     "test:chrome": "vitest run --config vitest.chrome.config.ts",
     "typecheck": "tsc --noEmit",
-    "pincel": "vite-node src/cli.ts --"
+    "pincel": "vite-node src/cli.ts --",
+    "prepublishOnly": "npm run build && npm run typecheck && npm test"
   },
   "dependencies": {
     "chokidar": "^4.0.3",

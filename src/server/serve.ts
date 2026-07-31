@@ -8,6 +8,7 @@ import { decide, execute, type PatchRequest } from './policy.js'
 import { writeAtomic, ShaConflictError } from './write.js'
 import { commitEdit, isRepo } from './git.js'
 import { gravarPedido, linhaDoElemento, htmlDoFonte } from './handoff-store.js'
+import { buildPrompt } from './prompt.js'
 import type { ContextoElemento, RegraQueBate } from '../client/handoff.js'
 
 export interface ServeOptions {
@@ -176,8 +177,21 @@ export async function serve(opts: ServeOptions): Promise<PincelServer> {
             ws.send(JSON.stringify({ type: 'error', message: 'elemento não encontrado no arquivo atual (zkId desatualizado)' }))
             return
           }
-          const { arquivo, linha } = gravarPedido(dir, { ...parsed.ctx, ...fonte }, parsed.pedido, linhaNoArquivo)
-          ws.send(JSON.stringify({ type: 'handoff-ok', linha, arquivo }))
+          const contextoCompleto = { ...parsed.ctx, ...fonte }
+          const { arquivo, linha } = gravarPedido(dir, contextoCompleto, parsed.pedido, linhaNoArquivo)
+          // DUAS saídas, de propósito: `prompt` é o texto pronto pra colar em
+          // qualquer IA (o que o dono pediu depois de testar — ver
+          // prompt.ts), `linha` continua sendo a referência curta ao JSON da
+          // fila, que quem roda o Claude Code nesta mesma pasta prefere
+          // porque gasta muito menos token. Nenhuma das duas substitui a
+          // outra; a barra mostra as duas, com o prompt em destaque.
+          const prompt = buildPrompt({
+            pedido: parsed.pedido,
+            arquivo: basename(opts.file),
+            linhaNoArquivo,
+            ctx: contextoCompleto,
+          })
+          ws.send(JSON.stringify({ type: 'handoff-ok', linha, arquivo, prompt }))
         } catch (e) {
           const message = e instanceof Error ? e.message : String(e)
           ws.send(JSON.stringify({ type: 'error', message }))

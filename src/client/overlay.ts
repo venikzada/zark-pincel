@@ -186,7 +186,7 @@ export type ServerMsg =
   | { type: 'confirm'; targets: number; selector: string; level: number }
   | { type: 'conflict' }
   | { type: 'error'; message: string }
-  | { type: 'handoff-ok'; linha: string; arquivo: string }
+  | { type: 'handoff-ok'; linha: string; arquivo: string; prompt: string }
 
 /**
  * Guarda de tipo real na fronteira que recebe dado do WebSocket (mensagem do
@@ -219,10 +219,20 @@ function ehRespostaServidor(v: unknown): v is ServerMsg {
     case 'error':
       return typeof m.message === 'string'
     case 'handoff-ok':
-      return typeof m.linha === 'string' && typeof m.arquivo === 'string'
+      return typeof m.linha === 'string' && typeof m.arquivo === 'string' && typeof m.prompt === 'string'
     default:
       return false
   }
+}
+
+/**
+ * Escapa texto que vai entrar por `innerHTML`. O prompt e a linha de
+ * referência carregam HTML DO ARQUIVO DO USUÁRIO (`<div class="card">…`) —
+ * sem escapar, esse HTML seria interpretado como marcação da barra em vez de
+ * aparecer como texto no campo.
+ */
+function escaparHtml(texto: string): string {
+  return texto.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 }
 
 /** Alça devolvida por montarOverlay — bootstrap.ts usa para repassar cada mensagem que chega do WebSocket. */
@@ -437,6 +447,16 @@ export function montarOverlay(root: ShadowRoot, enviar: (m: unknown) => void): O
 
     .zk-ia { display: flex; flex-direction: column; gap: 10px; margin-top: 6px; }
     .zk-ia-tx { font: inherit; font-size: 13px; background: var(--zk-bg); color: var(--zk-texto); border: 1px solid var(--zk-linha); border-radius: var(--zk-raio); padding: 10px; resize: vertical; min-height: 64px; }
+    /* saída do handoff: o PROMPT em destaque (o dono quer VER o que vai
+       colar na IA) e, abaixo, a referência curta ao JSON da fila como
+       segunda opção pra quem usa Claude Code na mesma pasta. */
+    .zk-ia-saida { display: flex; flex-direction: column; gap: 8px; margin-bottom: 14px; }
+    .zk-ia-titulo { font-weight: 700; color: var(--zk-texto-dim); text-transform: uppercase;
+                    font-size: 12px; letter-spacing: .06em; }
+    .zk-prompt { font: 12px/1.5 var(--zk-fonte-mono); background: var(--zk-superficie); color: var(--zk-texto);
+                 border: 1px solid var(--zk-linha); border-radius: var(--zk-raio); padding: 10px;
+                 height: 220px; width: 100%; box-sizing: border-box; resize: vertical;
+                 overflow: auto; white-space: pre-wrap; }
     .zk-ia-ln { font: 12px/1.5 var(--zk-fonte-mono); background: var(--zk-superficie); border: 1px solid var(--zk-linha); border-radius: var(--zk-raio); padding: 10px; word-break: break-word; user-select: all; }
   `
   const contorno = document.createElement('div')
@@ -901,6 +921,29 @@ export function montarOverlay(root: ShadowRoot, enviar: (m: unknown) => void): O
   }
   document.addEventListener('keydown', aoTeclado)
 
+  /**
+   * Liga o botão "Copiar prompt" ao campo que ACABOU de ser desenhado. Copia
+   * o `value` do próprio campo — exatamente o texto que o usuário está
+   * vendo — em vez de remontar o prompt: duas montagens poderiam divergir, e
+   * aí o que ele colaria na IA não seria o que ele leu na tela.
+   */
+  const ligarCopiarPrompt = (): void => {
+    const campo = root.getElementById?.('zk-prompt')
+    const botao = root.getElementById?.('zk-copiar-prompt')
+    if (!campo || !botao) return
+
+    botao.addEventListener('click', () => {
+      const texto = (campo as HTMLTextAreaElement).value
+      // best-effort: `navigator.clipboard` pode faltar (contexto não seguro,
+      // permissão negada) e não há como saber ANTES de tentar. O campo
+      // continua selecionável na tela pra copiar à mão — por isso o botão
+      // conta o que aconteceu em vez de fingir sucesso.
+      navigator.clipboard?.writeText(texto)
+        .then(() => { botao.textContent = 'Copiado ✓' })
+        .catch(() => { botao.textContent = 'não consegui copiar — selecione o texto acima' })
+    })
+  }
+
   const handleResponse = (msg: unknown): void => {
     if (!ehRespostaServidor(msg)) return   // mensagem que não reconhecemos: ignora, não quebra a UI
 
@@ -1000,16 +1043,24 @@ export function montarOverlay(root: ShadowRoot, enviar: (m: unknown) => void): O
         break
 
       case 'handoff-ok': {
-        // Copia pra área de transferência — best-effort: `navigator.clipboard`
-        // pode faltar (sem permissão, contexto não seguro) e não temos como
-        // saber ANTES de tentar. A linha continua visível no painel (marcada
-        // `user-select: all` no CSS) pra copiar manualmente se isso falhar —
-        // por isso o aviso avisa dos dois jeitos, nunca assume que o
-        // clipboard funcionou.
-        navigator.clipboard?.writeText(msg.linha).catch(() => {})
-        const msgIA = `<div>✓ salvo em ${msg.arquivo}</div><div class="zk-ia-ln">${msg.linha}</div><div class="dica">copiado — cole ou copie acima</div>`
+        // DUAS saídas (o pedido do dono depois de testar): o PROMPT COMPLETO
+        // visível num campo somente-leitura e selecionável, com botão de
+        // copiar — é o que ele cola em qualquer IA — e, abaixo, a referência
+        // curta ao JSON já gravado na fila, que gasta muito menos token pra
+        // quem usa Claude Code nesta mesma pasta. Nada de cópia automática
+        // pra área de transferência: copiar é o clique do usuário agora, não
+        // um efeito colateral surpresa.
+        const msgIA = `
+          <div class="zk-ia-saida">
+            <div class="zk-ia-titulo">prompt pronto — cole em qualquer IA</div>
+            <textarea class="zk-prompt" id="zk-prompt" readonly spellcheck="false">${escaparHtml(msg.prompt)}</textarea>
+            <button type="button" id="zk-copiar-prompt">Copiar prompt</button>
+            <div class="dica">usa Claude Code nesta pasta? a referência abaixo gasta menos token — o pedido inteiro já está em ${escaparHtml(msg.arquivo)}</div>
+            <div class="zk-ia-ln">${escaparHtml(msg.linha)}</div>
+          </div>`
         if (alvo) renderizarSelecao(msgIA)
         else definirConteudo(msgIA)
+        ligarCopiarPrompt()
         break
       }
     }

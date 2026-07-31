@@ -100,6 +100,57 @@ describe('serve — handoff pra IA', () => {
     expect(bruto2).not.toContain('data-zk-id')
   })
 
+  /**
+   * A segunda saída do handoff (pedido do dono depois de testar): além do
+   * JSON na fila e da linha curta de referência, a resposta traz o PROMPT
+   * COMPLETO em português, pronto pra colar em qualquer IA. As duas saídas
+   * convivem — a referência gasta menos token pra quem usa Claude Code na
+   * mesma pasta.
+   */
+  it('a resposta traz o PROMPT completo além da linha de referência, com a linha real do arquivo, o seletor, o XPath e o HTML do FONTE', async () => {
+    const ws = await conectar()
+    const r = await trocar(ws, { type: 'handoff', ctx: ctxDe(), pedido: 'deixa o título maior no celular' })
+    ws.close()
+
+    expect(r.type).toBe('handoff-ok')
+    const prompt = r.prompt as string
+    expect(typeof prompt).toBe('string')
+
+    expect(prompt).toContain('deixa o título maior no celular')
+    expect(prompt).toContain('linha: 23')                       // a MESMA linha que o JSON grava
+    expect(prompt).toContain('seletor CSS: .titulo')
+    expect(prompt).toContain('/html[1]/body[1]/h1[1]')
+    expect(prompt).toContain('<h1 class="titulo">Olá</h1>')     // HTML do ARQUIVO, não do DOM
+    expect(prompt).toContain('index.html')
+    expect(prompt).toContain('!important')                      // a instrução final de edição cirúrgica
+
+    // O carimbo NUNCA vai junto — asserido sobre o prompt INTEIRO, não sobre
+    // um campo. Mesma disciplina do JSON gravado.
+    expect(prompt).not.toContain('data-zk-id')
+
+    // e a saída antiga continua existindo, intacta
+    expect(r.linha).toBe(`deixa o título maior no celular [](${r.arquivo as string})`)
+    expect(existsSync(join(dir, r.arquivo as string))).toBe(true)
+  })
+
+  it('plural: dois pedidos em elementos diferentes produzem PROMPTS diferentes, cada um com a sua linha e o seu HTML', async () => {
+    const ws = await conectar()
+    const r1 = await trocar(ws, { type: 'handoff', ctx: ctxDe({ zkId: 0, seletor: '.titulo' }), pedido: 'pedido no h1' })
+    const r2 = await trocar(ws, { type: 'handoff', ctx: ctxDe({ zkId: 4, seletor: '.card' }), pedido: 'pedido no card' })
+    ws.close()
+
+    const p1 = r1.prompt as string
+    const p2 = r2.prompt as string
+    expect(p1).not.toBe(p2)
+    expect(p1).toContain('linha: 23')
+    expect(p2).toContain('linha: 27')
+    expect(p1).toContain('<h1 class="titulo">Olá</h1>')
+    expect(p2).toContain('<div class="card">b</div>')
+    expect(p2).not.toContain('linha: 23')
+    expect(p1).not.toContain('data-zk-id')
+    expect(p2).not.toContain('data-zk-id')
+  })
+
   it('recusa payload de handoff com forma inválida, sem derrubar o servidor nem tocar o disco', async () => {
     const ws = await conectar()
     const r = await trocar(ws, { type: 'handoff', ctx: { seletor: '.titulo' }, pedido: 'x' })   // ctx incompleto
