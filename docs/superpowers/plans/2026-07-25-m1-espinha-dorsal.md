@@ -9,7 +9,7 @@
 **Tech Stack:** TypeScript (ESM, Node ≥20), `parse5`, `parse5-htmlparser2-tree-adapter`, `postcss`, `magic-string`, `css-select`, `specificity`, `chokidar`, `ws`. Testes com `vitest` + `happy-dom`.
 
 **Spec:** [`../specs/2026-07-25-editor-visual-html-design.md`](../specs/2026-07-25-editor-visual-html-design.md)
-**Pesquisa:** [`../../../research/_reports/`](../../../research/_reports/) — 4 relatórios, 13 POCs executados.
+**Pesquisa:** 4 relatórios internos + 13 POCs executados. Síntese pública em [`POR-QUE-ASSIM.md`](../../POR-QUE-ASSIM.md).
 
 ## Global Constraints
 

@@ -1,8 +1,9 @@
 /**
  * Grupo de COR do painel — o mais fácil de errar. Regra inegociável: clicar
- * numa variável do arquivo emite `var(--nome)`, NUNCA o hex resolvido. É o
- * erro clássico do VisBug (converte tudo pra `hsl()` e apaga o design
- * system) — aqui a notação do autor é o que entra no arquivo, sempre.
+ * numa variável do arquivo emite `var(--nome)`, NUNCA o hex resolvido. O
+ * erro clássico dos editores visuais é converter toda cor para um espaço
+ * só (`hsl()`, hex) e apagar o design system do arquivo no caminho — aqui
+ * a notação do autor é o que entra no arquivo, sempre.
  */
 import type { StampedRule } from '../../server/stamp.js'
 

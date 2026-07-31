@@ -673,7 +673,7 @@ describe.skipIf(!chromePath)('aceitação em Chrome real (CDP) — painel, sele�
 
     // a garantia central do grupo de Cor: o arquivo grava var(--lava), o
     // hex resolvido (#F56F10) NUNCA aparece como valor de "color" — é
-    // exatamente o erro que este produto existe para evitar (o VisBug
+    // exatamente o erro que este produto existe para evitar (o editor
     // converte tudo para hsl()/hex e apaga o design system do cliente).
     expect(depoisNoDisco).toMatch(/color:\s*var\(--lava\)/)
     expect(depoisNoDisco).not.toMatch(/color:\s*#F56F10/i)

@@ -11,9 +11,9 @@
  * montado a partir de `ContextoComFonte`, ele herda essa garantia: nenhuma
  * string aqui vem do `outerHTML`.
  *
- * PADRÃO ROUBADO DO CLICKDECK (ver research/_reports/clickdeck.md, "o prompt
- * informa explicitamente à IA a confiança de cada inferência e de onde ela
- * veio"): as pistas do prompt NÃO têm o mesmo peso — a linha e o HTML foram
+ * PADRÃO ADOTADO DO CLICKDECK (MIT — ver `third_party/clickdeck/NOTICE.md`):
+ * o prompt informa explicitamente à IA a confiança de cada inferência e de
+ * onde ela veio. As pistas do prompt NÃO têm o mesmo peso — a linha e o HTML foram
  * LIDOS do arquivo (fato), o XPath foi lido do DOM (fato), mas o seletor CSS
  * é uma INFERÊNCIA (pode atingir irmãos) e os fatos computados descrevem o
  * que está na TELA, não o que está escrito no CSS. Declarar isso evita o

@@ -2,7 +2,7 @@
 
 > **Spec de design.** Nome do produto é provisório.
 > Data: 2026-07-25 · Autor: Renan + Claude · Status: aguardando revisão do Renan
-> Pesquisa de base: [`research/_reports/`](../../../research/_reports/) — 2.941 linhas, 4 agentes, 13 POCs executados.
+> Pesquisa de base: 2.941 linhas de relatório interno, 4 agentes, 13 POCs executados. Síntese pública em [`POR-QUE-ASSIM.md`](../../POR-QUE-ASSIM.md).
 
 ---
 
@@ -95,7 +95,15 @@ Cada módulo deve ser compreensível e testável sozinho. `policy.ts` é o únic
 
 ## 6. Reuso: o que vem de onde
 
-Detalhamento com caminho e número de linha em [`SINTESE.md`](../../../research/_reports/SINTESE.md) §5.
+Síntese pública da descoberta em [`POR-QUE-ASSIM.md`](../../POR-QUE-ASSIM.md).
+
+> **Errata (2026-07-30, na preparação do repositório público).** A tabela abaixo é o
+> planejamento aprovado em 2026-07-25, não o que foi de fato executado. Do que está
+> previsto aqui, **só o ClickDeck (MIT) rendeu código de terceiro nesta árvore**, em
+> `third_party/clickdeck/`. O diretório `third_party/visbug/` **nunca foi criado**: os
+> itens Apache-2.0 acabaram reimplementados do zero ou não implementados, e as técnicas
+> da linha seguinte não geram obrigação de licença. De `stagewise`, nada foi copiado —
+> nem o pacote MIT. As linhas ficam como registro da decisão de licença tomada na época.
 
 | Origem | Licença | Uso |
 |---|---|---|
