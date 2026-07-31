@@ -227,10 +227,25 @@ export function montarOverlay(root: ShadowRoot, enviar: (m: unknown) => void): O
 
   const style = document.createElement('style')
   style.textContent = `
-    .contorno { position: fixed; pointer-events: none; border: 2px solid #F56F10; z-index: 2147483647; }
-    .painel { position: fixed; right: 16px; bottom: 16px; z-index: 2147483647; background: #16130f; color: #f6f2ec;
-              font: 13px/1.4 ui-monospace, monospace; padding: 12px 14px; border-radius: 10px;
-              border: 1px solid rgba(246,242,236,.16); min-width: 260px;
+    /* Identidade visual roxa do ZARK Pincel (M2 — redesenho da barra).
+       Paleta medida quanto a contraste em .superpowers/sdd/m2/barra-roxa-report.md:
+       --zk-accent-texto é o texto ESCURO usado sobre --zk-accent (botão
+       principal) — a razão de contraste real está documentada lá, não aqui,
+       pra não duplicar o número em dois lugares que podem divergir. */
+    :host {
+      --zk-bg: #0d0b12;
+      --zk-superficie: #17131f;
+      --zk-linha: rgba(240,235,250,.10);
+      --zk-accent: #b14eff;
+      --zk-accent-2: #8b2fd6;
+      --zk-texto: #f2eef7;
+      --zk-texto-dim: #9d95ab;
+      --zk-accent-texto: #1a0a26;
+    }
+    .contorno { position: fixed; pointer-events: none; border: 2px solid var(--zk-accent); z-index: 2147483647; }
+    .painel { position: fixed; right: 16px; bottom: 16px; z-index: 2147483647; background: var(--zk-bg); color: var(--zk-texto);
+              font: 13px/1.4 ui-monospace, monospace; padding: 12px 14px; border-radius: 14px;
+              border: 1px solid var(--zk-linha); min-width: 260px;
               /* box-sizing: border-box — layout.ts fixa style.width no valor
                  já medido por getBoundingClientRect/offsetWidth (o total,
                  padding+borda inclusos) pra parar o loop de reflow do
@@ -242,53 +257,67 @@ export function montarOverlay(root: ShadowRoot, enviar: (m: unknown) => void): O
                  novo: um crescimento sem fim, medido durante o diagnóstico
                  (30px por frame, indefinidamente). border-box faz width
                  significar a MESMA coisa que offsetWidth já mede. */
-              box-sizing: border-box; }
-    .painel b { color: #F56F10; }
+              box-sizing: border-box; max-height: 84vh; overflow-y: auto; }
+    .painel b { color: var(--zk-accent); }
     .aviso { color: #ffb37a; }
     .dica { margin-top: 6px; opacity: .6; font-size: 11px; }
-    button { background: #F56F10; color: #16130f; border: 0; border-radius: 6px;
+    button { background: var(--zk-accent); color: var(--zk-accent-texto); border: 0; border-radius: 6px;
              padding: 6px 10px; font: inherit; font-weight: 600; cursor: pointer; }
+    button:hover { background: var(--zk-accent-2); }
 
     /* destaques do diálogo de N elementos: marcações no Shadow DOM, nunca no
        elemento do autor — pointer-events:none pra nunca interceptar clique. */
     .destaque { position: fixed; pointer-events: none; z-index: 2147483647; border-radius: 3px; box-sizing: border-box; }
-    .destaque-selecionado { border: 2px solid #F56F10; background: rgba(245,111,16,.10); }
-    .destaque-outros { border: 2px dashed #F56F10; animation: zk-piscar 900ms ease-in-out infinite; }
+    .destaque-selecionado { border: 2px solid var(--zk-accent); background: rgba(177,78,255,.12); }
+    .destaque-outros { border: 2px dashed var(--zk-accent); animation: zk-piscar 900ms ease-in-out infinite; }
     @keyframes zk-piscar { 0%, 100% { opacity: .35; } 50% { opacity: .95; } }
 
     /* diálogo de confirmação: precisa parecer uma PERGUNTA aguardando
        resposta, não um erro — moldura própria, botões bem distintos entre si. */
-    .pergunta { border: 1px solid #F56F10; background: rgba(245,111,16,.10); border-radius: 8px;
+    .pergunta { border: 1px solid var(--zk-accent); background: rgba(177,78,255,.10); border-radius: 8px;
                 padding: 10px 12px; margin: 0 0 10px; }
-    .pergunta-titulo { font-weight: 700; color: #F56F10; text-transform: uppercase;
+    .pergunta-titulo { font-weight: 700; color: var(--zk-accent); text-transform: uppercase;
                         font-size: 11px; letter-spacing: .06em; margin-bottom: 6px; }
     .botoes-confirm { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
-    .botao-primario { background: #F56F10; color: #16130f; }
-    .botao-secundario { background: transparent; color: #F56F10; border: 1px solid #F56F10; }
-    .botao-neutro { background: transparent; color: #a39c91; border: 1px solid rgba(246,242,236,.16); }
+    .botao-primario { background: var(--zk-accent); color: var(--zk-accent-texto); }
+    .botao-secundario { background: transparent; color: var(--zk-accent); border: 1px solid var(--zk-accent); }
+    .botao-neutro { background: transparent; color: var(--zk-texto-dim); border: 1px solid var(--zk-linha); }
 
     /* barra de ferramentas (M2): grupos colapsáveis — <details> nativo, sem
        JS de abrir/fechar. Compacta por padrão mesmo com muito mais controle
        que o painel do M1; o reposicionamento (layout.ts) garante que, aberta
        ou não, ela nunca cobre o elemento selecionado. */
     .zk-barra { margin-top: 10px; max-height: 46vh; overflow-y: auto; }
-    .zk-grupo { border-top: 1px solid rgba(246,242,236,.12); padding: 6px 0; }
-    .zk-grupo summary { cursor: pointer; font-weight: 600; color: #F56F10; font-size: 11px;
+    .zk-grupo { border-top: 1px solid var(--zk-linha); padding: 6px 0; }
+    .zk-grupo summary { cursor: pointer; font-weight: 600; color: var(--zk-accent); font-size: 11px;
                          text-transform: uppercase; letter-spacing: .06em; }
-    .zk-controle { display: flex; align-items: center; gap: 6px; margin-top: 6px; }
-    .zk-rotulo { flex: 0 0 auto; min-width: 84px; color: #a39c91; }
-    .zk-valor { flex: 1 1 auto; font-size: 11px; opacity: .8; }
+    .zk-controle { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px;
+                   background: var(--zk-superficie); border-radius: 8px; padding: 6px 8px; }
+    .zk-rotulo { flex: 1 1 auto; color: var(--zk-texto-dim); }
+    .zk-valor { flex: 0 0 auto; font-size: 11px; color: var(--zk-accent); font-weight: 600; }
     .zk-controle button { padding: 2px 8px; }
-    .zk-select { background: #16130f; color: #f6f2ec; border: 1px solid rgba(246,242,236,.16);
+    .zk-slider { flex: 1 1 100%; -webkit-appearance: none; appearance: none; width: 100%; height: 4px;
+                 border-radius: 2px; background: var(--zk-linha); accent-color: var(--zk-accent); }
+    .zk-select { background: var(--zk-bg); color: var(--zk-texto); border: 1px solid var(--zk-linha);
                  border-radius: 4px; font: inherit; }
-    .zk-aviso-controle { font-size: 11px; }
+    .zk-aviso-controle { font-size: 11px; color: var(--zk-texto-dim); }
     .zk-controle-cor { align-items: flex-start; }
     .zk-pega-cor { display: flex; flex-direction: column; gap: 4px; }
     .zk-amostras { display: flex; flex-wrap: wrap; gap: 4px; }
     .zk-amostra { width: 20px; height: 20px; border-radius: 4px; padding: 0;
-                  border: 1px solid rgba(246,242,236,.24); }
-    .zk-amostra-selecionada { outline: 2px solid #F56F10; outline-offset: 1px; }
+                  border: 1px solid var(--zk-linha); }
+    .zk-amostra-selecionada { outline: 2px solid var(--zk-accent); outline-offset: 1px; }
     .zk-escape-cor { width: 28px; height: 22px; padding: 0; border: 0; background: none; cursor: pointer; }
+
+    /* breadcrumb pai/filho (M2) — seletor do elemento atual em destaque à
+       esquerda, navegação a um clique à direita. */
+    .zk-breadcrumb { display: flex; align-items: center; justify-content: space-between; gap: 8px;
+                      margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--zk-linha); }
+    .zk-breadcrumb-sel { color: var(--zk-accent); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .zk-breadcrumb-nav { display: flex; gap: 6px; flex: 0 0 auto; }
+    .zk-breadcrumb-nav button { padding: 3px 8px; font-size: 11px; }
+    .zk-breadcrumb-nav button:disabled { opacity: .35; cursor: not-allowed; background: var(--zk-superficie); color: var(--zk-texto-dim); }
+    .zk-breadcrumb-nav button:disabled:hover { background: var(--zk-superficie); }
 
     /* limite honesto (layout.ts): elemento selecionado grande demais — nenhum
        canto da barra escapa dele por completo. Em vez de fingir que resolveu,
@@ -298,8 +327,8 @@ export function montarOverlay(root: ShadowRoot, enviar: (m: unknown) => void): O
     .painel.zk-cobrindo:hover { opacity: 1; }
 
     .zk-ia { display: flex; flex-direction: column; gap: 6px; margin-top: 4px; }
-    .zk-ia-tx { font: inherit; background: #16130f; color: #f6f2ec; border: 1px solid rgba(246,242,236,.16); border-radius: 6px; padding: 6px; resize: vertical; min-height: 44px; }
-    .zk-ia-ln { font: 11px/1.4 ui-monospace, monospace; background: rgba(246,242,236,.06); border: 1px solid rgba(246,242,236,.16); border-radius: 6px; padding: 6px; word-break: break-word; user-select: all; }
+    .zk-ia-tx { font: inherit; background: var(--zk-bg); color: var(--zk-texto); border: 1px solid var(--zk-linha); border-radius: 6px; padding: 6px; resize: vertical; min-height: 44px; }
+    .zk-ia-ln { font: 11px/1.4 ui-monospace, monospace; background: var(--zk-superficie); border: 1px solid var(--zk-linha); border-radius: 6px; padding: 6px; word-break: break-word; user-select: all; }
   `
   const contorno = document.createElement('div')
   contorno.className = 'contorno'
