@@ -47,7 +47,7 @@ Estas regras valem para **toda** task. Violação = task rejeitada.
 - [ ] **Step 1: Criar o repositório e o `package.json`**
 
 ```bash
-cd /Users/renankennedy/Projetos/Renanzk/zark-visual-editor
+cd ~/Projetos/zark-visual-editor
 git init
 ```
 
@@ -173,8 +173,8 @@ Notas sobre o fixture, que existem de propósito:
 Copiar o arquivo real:
 
 ```bash
-cp /Users/renankennedy/Projetos/Renanzk/zark-ensaios-landing/index.html \
-   /Users/renankennedy/Projetos/Renanzk/zark-visual-editor/test/fixtures/landing.html
+cp ~/Projetos/zark-ensaios-landing/index.html \
+   ~/Projetos/zark-visual-editor/test/fixtures/landing.html
 ```
 
 - [ ] **Step 4: Escrever o teste que falha**
@@ -2851,7 +2851,7 @@ Esperado: PASS, 3 testes. Se falhar, o defeito está nas tasks anteriores — co
 
 ```bash
 mkdir -p /tmp/pincel-manual
-cp /Users/renankennedy/Projetos/Renanzk/zark-ensaios-landing/index.html /tmp/pincel-manual/index.html
+cp ~/Projetos/zark-ensaios-landing/index.html /tmp/pincel-manual/index.html
 npm run pincel -- /tmp/pincel-manual/index.html
 ```
 
