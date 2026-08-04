@@ -79,3 +79,119 @@ describe('o servidor empilha cada gravação', () => {
   })
 
 })
+
+describe('desfazer e refazer', () => {
+  it('desfazer devolve o arquivo ao byte anterior — comparação do conteúdo INTEGRAL', async () => {
+    const { ws, arquivo } = await abrir()
+    const original = readFileSync(arquivo, 'utf8')
+    const estado = await fetch(`http://127.0.0.1:${servidor!.port}/__zk/state`).then(r => r.json()) as { sha: string }
+
+    const ok = await trocar(ws, editar(estado.sha, '30px'))
+    expect(ok.type).toBe('ok')
+    expect(readFileSync(arquivo, 'utf8')).not.toBe(original)
+
+    const desfeito = await trocar(ws, { type: 'undo' })
+    expect(desfeito.type).toBe('undo-ok')
+    expect(readFileSync(arquivo, 'utf8')).toBe(original)   // INTEGRAL, não trecho
+    expect(desfeito.podeDesfazer).toBe(false)
+    expect(desfeito.podeRefazer).toBe(true)
+    ws.close()
+  })
+
+  it('CINCO edições e cinco desfazer devolvem o arquivo ao estado inicial da sessão', async () => {
+    const { ws, arquivo } = await abrir()
+    const original = readFileSync(arquivo, 'utf8')
+    let sha = ((await fetch(`http://127.0.0.1:${servidor!.port}/__zk/state`).then(r => r.json())) as { sha: string }).sha
+
+    for (const px of ['22px', '24px', '26px', '28px', '30px']) {
+      const r = await trocar(ws, editar(sha, px))
+      expect(r.type).toBe('ok')
+      sha = r.sha as string
+    }
+    expect(readFileSync(arquivo, 'utf8')).toContain('font-size: 30px')
+
+    for (let i = 0; i < 5; i++) {
+      const r = await trocar(ws, { type: 'undo' })
+      expect(r.type).toBe('undo-ok')
+    }
+    expect(readFileSync(arquivo, 'utf8')).toBe(original)
+
+    const nada = await trocar(ws, { type: 'undo' })
+    expect(nada.type).toBe('undo-vazio')
+    ws.close()
+  })
+
+  it('refazer volta a edição, e uma edição NOVA depois de desfazer torna o refazer impossível', async () => {
+    const { ws, arquivo } = await abrir()
+    let sha = ((await fetch(`http://127.0.0.1:${servidor!.port}/__zk/state`).then(r => r.json())) as { sha: string }).sha
+
+    const um = await trocar(ws, editar(sha, '30px'))
+    sha = um.sha as string
+    const desfeito = await trocar(ws, { type: 'undo' })
+    sha = desfeito.sha as string
+
+    const refeito = await trocar(ws, { type: 'redo' })
+    expect(refeito.type).toBe('undo-ok')
+    expect(readFileSync(arquivo, 'utf8')).toContain('font-size: 30px')
+    sha = refeito.sha as string
+
+    // desfaz de novo e então edita: o passo à frente tem que sumir
+    const desfeito2 = await trocar(ws, { type: 'undo' })
+    sha = desfeito2.sha as string
+    const nova = await trocar(ws, editar(sha, '99px'))
+    expect(nova.type).toBe('ok')
+
+    const semRefazer = await trocar(ws, { type: 'redo' })
+    expect(semRefazer.type).toBe('undo-vazio')
+    ws.close()
+  })
+
+  it('arquivo mudado POR FORA: desfazer recusa e não toca no arquivo', async () => {
+    const { ws, arquivo } = await abrir()
+    let sha = ((await fetch(`http://127.0.0.1:${servidor!.port}/__zk/state`).then(r => r.json())) as { sha: string }).sha
+
+    const ok = await trocar(ws, editar(sha, '30px'))
+    expect(ok.type).toBe('ok')
+
+    // um agente de IA reescreve o arquivo entre a edição e o desfazer
+    const porFora = readFileSync(arquivo, 'utf8').replace('<body>', '<body><!-- mexido por fora -->')
+    writeFileSync(arquivo, porFora, 'utf8')
+
+    const recusado = await trocar(ws, { type: 'undo' })
+    expect(recusado.type).toBe('undo-recusado')
+    expect(String(recusado.motivo)).toMatch(/mudou fora/i)
+    expect(readFileSync(arquivo, 'utf8')).toBe(porFora)   // intacto
+    ws.close()
+  })
+
+  it('gravação recusada (sha errado) NÃO empilha — só o que foi ao disco vira passo', async () => {
+    const { ws } = await abrir()
+
+    const conflito = await trocar(ws, editar('sha-que-nao-existe', '30px'))
+    expect(conflito.type).toBe('conflict')
+
+    // se a recusa tivesse empilhado, este desfazer encontraria um passo
+    const nada = await trocar(ws, { type: 'undo' })
+    expect(nada.type).toBe('undo-vazio')
+    ws.close()
+  })
+
+  it('depois de uma recusa, o passo NÃO foi perdido: recarregando o estado, desfazer volta a funcionar', async () => {
+    const { ws, arquivo } = await abrir()
+    let sha = ((await fetch(`http://127.0.0.1:${servidor!.port}/__zk/state`).then(r => r.json())) as { sha: string }).sha
+
+    const ok = await trocar(ws, editar(sha, '30px'))
+    const depoisDaEdicao = readFileSync(arquivo, 'utf8')
+
+    const porFora = depoisDaEdicao.replace('<body>', '<body><!-- mexido -->')
+    writeFileSync(arquivo, porFora, 'utf8')
+    const recusado = await trocar(ws, { type: 'undo' })
+    expect(recusado.type).toBe('undo-recusado')
+
+    // o usuário desfaz a mexida externa e tenta de novo
+    writeFileSync(arquivo, depoisDaEdicao, 'utf8')
+    const agoraVai = await trocar(ws, { type: 'undo' })
+    expect(agoraVai.type).toBe('undo-ok')
+    ws.close()
+  })
+})

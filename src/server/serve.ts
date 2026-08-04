@@ -112,6 +112,19 @@ function ehDiffMsg(v: unknown): v is DiffMsg {
 }
 
 /**
+ * Desfazer e refazer. Guardas PRÓPRIAS, como `ehDiffMsg` — mensagens sem
+ * nenhum campo além do tipo continuam merecendo validação própria, e nada
+ * aqui afrouxa `ehPatch`.
+ */
+interface UndoMsg { type: 'undo' | 'redo' }
+
+function ehUndoMsg(v: unknown): v is UndoMsg {
+  if (typeof v !== 'object' || v === null) return false
+  const t = (v as Record<string, unknown>).type
+  return t === 'undo' || t === 'redo'
+}
+
+/**
  * Guarda de tipo real (não cast) na fronteira que recebe dado da rede.
  * Os `as Record<string, unknown>` internos são estreitamentos legítimos:
  * só acontecem depois de já termos confirmado via `typeof` que o valor é
@@ -246,6 +259,56 @@ export async function serve(opts: ServeOptions): Promise<PincelServer> {
         } catch (e) {
           const message = e instanceof Error ? e.message : String(e)
           ws.send(JSON.stringify({ type: 'error', message: `não consegui ler o histórico do git: ${message}` }))
+        }
+        return
+      }
+
+      if (ehUndoMsg(parsed)) {
+        const refazendo = parsed.type === 'redo'
+        const passo = refazendo ? pilha.refazer() : pilha.desfazer()
+        if (!passo) {
+          ws.send(JSON.stringify({
+            type: 'undo-vazio',
+            motivo: refazendo ? 'nada para refazer' : 'nada para desfazer',
+          }))
+          return
+        }
+
+        const conteudoAlvo = refazendo ? passo.depois : passo.antes
+        try {
+          // MESMO writeAtomic de todas as gravações: herda a trava de sha, o
+          // reparse do CSS e a atomicidade. Nunca writeFileSync direto aqui.
+          const { sha } = writeAtomic(opts.file, conteudoAlvo, ctx.sha)
+          if (usarGit) {
+            try {
+              commitEdit(dir, basename(opts.file), `pincel: ${refazendo ? 'refazer' : 'desfazer'} ${passo.descricao}`)
+            } catch {
+              /* o desfazer já está no disco; falha de commit não o invalida */
+            }
+          }
+          ctx = load(opts.file)
+          ws.send(JSON.stringify({
+            type: 'undo-ok',
+            sha,
+            descricao: passo.descricao,
+            podeDesfazer: pilha.podeDesfazer(),
+            podeRefazer: pilha.podeRefazer(),
+          }))
+        } catch (e) {
+          // O passo VOLTA para a pilha: recusar não pode custar o passo além
+          // de custar o desfazer.
+          if (refazendo) pilha.desfazer()
+          else pilha.refazer()
+
+          if (e instanceof ShaConflictError) {
+            ctx = load(opts.file)
+            ws.send(JSON.stringify({
+              type: 'undo-recusado',
+              motivo: 'o arquivo mudou fora da ferramenta desde essa edição — desfazer sobrescreveria essa mudança',
+            }))
+            return
+          }
+          ws.send(JSON.stringify({ type: 'error', message: e instanceof Error ? e.message : String(e) }))
         }
         return
       }
