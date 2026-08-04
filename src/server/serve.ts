@@ -9,6 +9,7 @@ import { writeAtomic, ShaConflictError } from './write.js'
 import { commitEdit, isRepo, headSha, diffSince } from './git.js'
 import { gravarPedido, linhaDoElemento, htmlDoFonte } from './handoff-store.js'
 import { buildPrompt } from './prompt.js'
+import { PilhaDeDesfazer } from './undo.js'
 import type { ContextoElemento, RegraQueBate } from '../client/handoff.js'
 
 export interface ServeOptions {
@@ -155,6 +156,7 @@ export async function serve(opts: ServeOptions): Promise<PincelServer> {
   const shaGitDaSessao = usarGit ? headSha(dir) : null
   const arquivoEditado = basename(opts.file)
   let ctx: DocContext = load(opts.file)
+  const pilha = new PilhaDeDesfazer()
 
   const http: Server = createServer((req, res) => {
     if (req.url === '/__zk/state') {
@@ -277,9 +279,19 @@ export async function serve(opts: ServeOptions): Promise<PincelServer> {
         const ed = new Editor(ctx)
         execute(ed, ctx, msg.req, d)
 
-        const { sha } = writeAtomic(opts.file, ed.toString(), ctx.sha)
+        const antesDaGravacao = ctx.html
+        const conteudoNovo = ed.toString()
+
+        // A MESMA frase serve de mensagem de commit e de descrição do passo
+        // de desfazer — duas versões do mesmo texto divergiriam.
+        const descricao = msg.req.kind === 'text'
+          ? `texto #${msg.req.zkId}`
+          : `${msg.req.media ? `${msg.req.selector} @${msg.req.media}` : msg.req.selector} ${msg.req.prop}`
+
+        const { sha } = writeAtomic(opts.file, conteudoNovo, ctx.sha)
         // Daqui pra baixo a edição JÁ ESTÁ NO DISCO: nada abaixo pode fazer
         // o cliente pensar que a edição falhou.
+        pilha.registrar({ antes: antesDaGravacao, depois: conteudoNovo, descricao })
 
         // C9 (defeito 1): o servidor sabe exatamente o que acabou de
         // escrever — devolve isso pro cliente atualizar `__ZK_RULES`/o
@@ -299,17 +311,17 @@ export async function serve(opts: ServeOptions): Promise<PincelServer> {
         let avisoGit: string | undefined
         if (usarGit) {
           try {
-            const mensagemCommit = msg.req.kind === 'text'
-              ? `pincel: texto #${msg.req.zkId}`
-              : `pincel: ${msg.req.media ? `${msg.req.selector} @${msg.req.media}` : msg.req.selector} ${msg.req.prop}`
-            commitEdit(dir, basename(opts.file), mensagemCommit)
+            commitEdit(dir, basename(opts.file), `pincel: ${descricao}`)
           } catch (e) {
             avisoGit = `edição salva, mas o commit do git falhou: ${e instanceof Error ? e.message : String(e)}`
           }
         }
 
         ctx = load(opts.file)
-        ws.send(JSON.stringify({ type: 'ok', sha, level: d.level, targets: d.targets, avisoGit, rule }))
+        ws.send(JSON.stringify({
+          type: 'ok', sha, level: d.level, targets: d.targets, avisoGit, rule,
+          podeDesfazer: pilha.podeDesfazer(),
+        }))
       } catch (e) {
         if (e instanceof ShaConflictError) {
           ctx = load(opts.file)
