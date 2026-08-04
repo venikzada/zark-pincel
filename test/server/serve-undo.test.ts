@@ -176,11 +176,35 @@ describe('desfazer e refazer', () => {
     ws.close()
   })
 
+  it('recusar é ESTÁVEL: apertar desfazer DE NOVO não destrói o trabalho feito por fora', async () => {
+    const { ws, arquivo } = await abrir()
+    const sha = await shaAtual()
+
+    const ok = await trocar(ws, editar(sha, '30px'))
+    expect(ok.type).toBe('ok')
+
+    // outro agente acrescenta trabalho ao arquivo
+    const comTrabalhoExterno = readFileSync(arquivo, 'utf8')
+      .replace('<body>', '<body>\n<p>trabalho de outro agente</p>')
+    writeFileSync(arquivo, comTrabalhoExterno, 'utf8')
+
+    const primeira = await trocar(ws, { type: 'undo' })
+    expect(primeira.type).toBe('undo-recusado')
+    expect(readFileSync(arquivo, 'utf8')).toContain('trabalho de outro agente')
+
+    // a SEGUNDA tentativa também tem que recusar — recusar uma vez e destruir
+    // na seguinte seria pior do que nunca ter recusado
+    const segunda = await trocar(ws, { type: 'undo' })
+    expect(segunda.type).toBe('undo-recusado')
+    expect(readFileSync(arquivo, 'utf8')).toContain('trabalho de outro agente')
+    ws.close()
+  })
+
   it('depois de uma recusa, o passo NÃO foi perdido: recarregando o estado, desfazer volta a funcionar', async () => {
     const { ws, arquivo } = await abrir()
     let sha = ((await fetch(`http://127.0.0.1:${servidor!.port}/__zk/state`).then(r => r.json())) as { sha: string }).sha
 
-    const ok = await trocar(ws, editar(sha, '30px'))
+    await trocar(ws, editar(sha, '30px'))
     const depoisDaEdicao = readFileSync(arquivo, 'utf8')
 
     const porFora = depoisDaEdicao.replace('<body>', '<body><!-- mexido -->')

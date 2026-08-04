@@ -301,7 +301,13 @@ export async function serve(opts: ServeOptions): Promise<PincelServer> {
           else pilha.refazer()
 
           if (e instanceof ShaConflictError) {
-            ctx = load(opts.file)
+            // NÃO recarregar `ctx` aqui. Recarregar faria `ctx.sha` passar a
+            // ser o sha do conteúdo mexido POR FORA — e aí o próximo Ctrl+Z
+            // encontraria os shas batendo e SOBRESCREVERIA o trabalho do
+            // outro agente. Provado em execução: a recusa viraria "recusa uma
+            // vez, destrói na segunda". Mantendo `ctx` como está, a recusa é
+            // estável, e o desfazer volta a funcionar sozinho se o usuário
+            // desfizer a mudança externa.
             ws.send(JSON.stringify({
               type: 'undo-recusado',
               motivo: 'o arquivo mudou fora da ferramenta desde essa edição — desfazer sobrescreveria essa mudança',
