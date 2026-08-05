@@ -115,17 +115,31 @@ export async function dblClickAt(cdp: CdpConnection, x: number, y: number): Prom
 // windowsVirtualKeyCode de cada tecla que os testes de aceitação precisam
 // disparar via CDP — sem isso, o Chrome recebe a tecla mas não gera o
 // `KeyboardEvent.key` esperado pelo listener real do overlay.
-const CODIGOS_DE_TECLA: Record<string, number> = { ArrowUp: 38, ArrowDown: 40, Enter: 13, Escape: 27 }
+const CODIGOS_DE_TECLA: Record<string, number> = {
+  ArrowUp: 38, ArrowDown: 40, Enter: 13, Escape: 27, z: 90, y: 89,
+}
+
+/**
+ * Bits de modificador na codificação do CDP Input: Alt=1, Ctrl=2, Meta=4,
+ * Shift=8. São somados, não excludentes.
+ */
+const MOD_CTRL = 2
+const MOD_SHIFT = 8
 
 /** Pressiona (down+up) uma tecla de verdade via CDP Input, com modificadores opcionais. */
 export async function pressKey(
   cdp: CdpConnection,
   key: keyof typeof CODIGOS_DE_TECLA,
-  opts: { shift?: boolean } = {},
+  opts: { shift?: boolean; ctrl?: boolean } = {},
 ): Promise<void> {
   const windowsVirtualKeyCode = CODIGOS_DE_TECLA[key]
-  const modifiers = opts.shift ? 8 : 0   // bit 8 = Shift, na codificação do CDP Input
-  const base = { key, code: key, windowsVirtualKeyCode, nativeVirtualKeyCode: windowsVirtualKeyCode, modifiers }
+  const modifiers = (opts.shift ? MOD_SHIFT : 0) + (opts.ctrl ? MOD_CTRL : 0)
+  // Com Shift, o navegador entrega a letra MAIÚSCULA em `KeyboardEvent.key` —
+  // reproduzir isso importa: é exatamente o caso que `acaoDeDesfazer` trata
+  // ao comparar em minúsculas.
+  const keyEnviada = opts.shift && key.length === 1 ? key.toUpperCase() : key
+  const code = key.length === 1 ? `Key${key.toUpperCase()}` : key
+  const base = { key: keyEnviada, code, windowsVirtualKeyCode, nativeVirtualKeyCode: windowsVirtualKeyCode, modifiers }
   await cdp.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', ...base })
   await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', ...base })
 }

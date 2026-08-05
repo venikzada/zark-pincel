@@ -1326,6 +1326,73 @@ describe.skipIf(!chromePath)('aceitação em Chrome real (CDP) — painel, sele�
       expect(visto.referencia).toContain('.zark-pincel/pedidos/')
     }, 20_000)
   })
+
+  describe('desfazer em Chrome real', () => {
+    it('editar, Ctrl+Z, e o arquivo em disco volta ao conteúdo INTEGRAL anterior', async () => {
+      const antesDeTudo = readFileSync(file, 'utf8')
+
+      // o teste anterior desta suíte (handoff pra IA) deixa a página rolada
+      // para uma seção abaixo — reassenta em .hero h1 antes de medir o
+      // retângulo, senão o clique cai fora do viewport (mesmo padrão de
+      // scrollIntoViewAndSettle usado nos outros testes deste arquivo).
+      await scrollIntoViewAndSettle(cdp, '.hero h1')
+
+      const alvo = await evaluate<{ x: number; y: number } | null>(cdp, RETANGULO_DE('.hero h1'))
+      if (!alvo) throw new Error('.hero h1 não foi encontrado na página')
+      await clickAt(cdp, alvo.x, alvo.y)
+      await waitFor(async () => (await painelTexto()).includes('h1') ? true : null,
+        { message: 'o painel não mostrou a seleção do .hero h1' })
+
+      const painelAntes = await painelTexto()
+      await pressKey(cdp, 'ArrowUp')
+      const depoisDaEdicao = await esperarGravacaoConfirmada(
+        antesDeTudo, painelAntes, 'o ArrowUp não gravou nada no disco',
+      )
+      expect(depoisDaEdicao).not.toBe(antesDeTudo)
+
+      await pressKey(cdp, 'z', { ctrl: true })
+
+      // A resposta `undo-ok` recarrega a página; o disco volta antes disso.
+      const voltou = await waitFor(
+        async () => (readFileSync(file, 'utf8') === antesDeTudo ? true : null),
+        { message: 'o Ctrl+Z não devolveu o arquivo ao conteúdo anterior' },
+      )
+      expect(voltou).toBe(true)
+      expect(readFileSync(file, 'utf8')).toBe(antesDeTudo)
+    }, 40_000)
+
+    it('Ctrl+Z com o cursor DENTRO de um texto em edição não desfaz a gravação anterior', async () => {
+      // espera o overlay remontar depois do reload do teste anterior
+      await waitFor(async () => (await painelTexto()) !== null ? true : null,
+        { message: 'o overlay não remontou depois do reload' })
+
+      const alvo = await evaluate<{ x: number; y: number } | null>(cdp, RETANGULO_DE('.hero h1'))
+      if (!alvo) throw new Error('.hero h1 não foi encontrado na página')
+      await clickAt(cdp, alvo.x, alvo.y)
+      const painelAntes = await painelTexto()
+      const antesDaEdicao = readFileSync(file, 'utf8')
+
+      await pressKey(cdp, 'ArrowUp')
+      const comEdicao = await esperarGravacaoConfirmada(
+        antesDaEdicao, painelAntes, 'o ArrowUp não gravou nada no disco',
+      )
+
+      // entra em edição de texto em OUTRO elemento
+      const paragrafo = await evaluate<{ x: number; y: number } | null>(cdp, RETANGULO_DE('.hero-sub'))
+      if (!paragrafo) throw new Error('.hero-sub não foi encontrado na página')
+      await dblClickAt(cdp, paragrafo.x, paragrafo.y)
+      await waitFor(
+        async () => (await evaluate<boolean>(cdp, `!!document.querySelector('[contenteditable="true"]')`)) ? true : null,
+        { message: 'o duplo-clique não entrou em edição de texto' },
+      )
+
+      await pressKey(cdp, 'z', { ctrl: true })
+
+      // Dá tempo de um desfazer indevido chegar ao disco antes de afirmar que não chegou.
+      await new Promise(r => setTimeout(r, 1500))
+      expect(readFileSync(file, 'utf8')).toBe(comEdicao)
+    }, 40_000)
+  })
 })
 
 /**
