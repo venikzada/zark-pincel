@@ -489,6 +489,51 @@ O escopo dele, já decidido:
 A remoção dos campos de compatibilidade (`ctx.css`, `ctx.root`, `ctx.cssStart`, `abs(ctx, n)`)
 acontece na última task daquele plano, quando o último consumidor tiver migrado.
 
+### Obrigações herdadas — cada uma vira perda de dado quando a gravação ligar
+
+O review final desta parte encontrou cinco armadilhas que **hoje são inofensivas porque ninguém
+grava em folha externa**. No dia em que a parte 2 ligar a gravação, cada uma delas vira perda de
+trabalho do usuário. Elas são requisito do plano da parte 2, não sugestão.
+
+**1. O mesmo arquivo pode virar duas fontes independentes.** `<link href="a.css">` mais
+`<link href="./a.css">` mais `<link href="sub/../a.css">` produzem **três** `FonteCss` do mesmo
+arquivo, cada uma com `root` próprio. Editar duas regras que caíram em roots diferentes do mesmo
+arquivo é update perdido garantido: a segunda gravação bate no sha da primeira, ou sobrescreve.
+→ **Deduplicar por `arquivo` na descoberta.**
+
+**2. No macOS a caixa do nome não é canonizada.** `<link href="Tokens.css">` e
+`<link href="tokens.css">` produzem duas fontes com `arquivo` diferente por caixa, mesmo sha,
+roots distintos. Pior: se o arquivo em disco chama `Tokens.css` e a fonte carrega
+`/…/tokens.css`, o `rename` atômico **renomeia o arquivo do usuário** num sistema de arquivos
+insensível a caixa — e quebra a página em qualquer deploy Linux.
+→ **Confirmar o nome real (`readdir`) antes de gravar, ou canonizar a caixa.**
+
+**3. Auto-referência não é recusada.** `<link rel="stylesheet" href="index.html">` no próprio
+`index.html` é aceito como fonte, com `base: 0` e `css` = o HTML inteiro. Com o isolamento por
+folha corrigido, isso vira duas fontes sobre o mesmo arquivo com bases contraditórias, e a
+gravação escreve CSS por cima do HTML a partir do offset 0.
+→ **Recusar `alvoReal === arquivoHtmlReal`.**
+
+**4. `<base href>` é ignorado.** Com `<base href="assets/">`, o navegador carrega
+`assets/tokens.css` e a ferramenta resolve `./tokens.css`. Se os dois existirem, a gravação vai
+para o arquivo **errado** — o usuário vê a página não mudar e outro arquivo mudar sozinho.
+→ **Honrar `<base>`, ou recusar o documento que o tenha, explicitamente.**
+
+**5. `write.ts` valida o CSS por um caminho que vai deixar de servir.** Ele faz
+`postcss.parse(index(content).css)`, que revalida só UM bloco inline. Quando o conteúdo gravado
+for um `.css` puro, `index()` vai lançar "Nenhum CSS editável" para toda folha externa.
+→ **Trocar a validação por uma que receba o CSS da fonte diretamente.**
+
+Duas observações menores, registradas para não se perderem: `ordem` fica com buraco (0, 2)
+quando a folha do meio é ignorada — inofensivo como ordem relativa, mordente se virar índice; e
+um `.css` ilegível num documento que tem `<style>` abre **sem aviso na interface**, porque
+`ctx.ignoradas` só aparece na mensagem de quando nenhuma fonte sobrou.
+
+Por fim, uma incoerência pré-existente que ficou visível: `css-sources.ts` teve todo o cuidado
+de devolver o caminho REAL para não substituir symlink por arquivo comum, mas `serve.ts` grava o
+HTML pelo caminho lexical que o usuário digitou. Se o `index.html` for um symlink, `writeAtomic`
+o substitui.
+
 ---
 
 ## Critérios de pronto do M5 (spec §5.6) — e onde cada um cai
