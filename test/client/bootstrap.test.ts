@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { bootstrap, type Bootstrap, type WebSocketLike } from '../../src/client/bootstrap.js'
+import { bootstrap, criarSocketComFila, type Bootstrap, type SocketBruto, type WebSocketLike } from '../../src/client/bootstrap.js'
 import type { StampedRule } from '../../src/server/stamp.js'
 
 /**
@@ -28,6 +28,47 @@ function criarSocketFalso(): {
     fecharConexao: () => ouvinteDeClose?.(),
   }
 }
+
+/**
+ * Socket bruto falso: implementa `SocketBruto` (o recorte de WebSocket que
+ * `criarSocketComFila` consome) com `readyState` controlável à mão, sem
+ * abrir conexão de rede nenhuma. Começa em CONNECTING (0), como um
+ * `WebSocket` real recém-criado.
+ */
+function criarSocketBrutoFalso(): {
+  bruto: SocketBruto
+  abrir: () => void
+  fechar: () => void
+} {
+  let readyState = 0 // CONNECTING
+  const ouvintesDeOpen: Array<() => void> = []
+  const ouvintesDeClose: Array<() => void> = []
+  const bruto: SocketBruto = {
+    get readyState() {
+      return readyState
+    },
+    send: vi.fn(),
+    addEventListener: ((tipo: 'open' | 'message' | 'close' | 'error', ouvinte: (() => void) | ((ev: MessageEvent) => void)): void => {
+      if (tipo === 'open') ouvintesDeOpen.push(ouvinte as () => void)
+      if (tipo === 'close' || tipo === 'error') ouvintesDeClose.push(ouvinte as () => void)
+      // 'message' não é exercitado por estes testes — a fila de envio não
+      // depende dele.
+    }) as SocketBruto['addEventListener'],
+  }
+  return {
+    bruto,
+    abrir: () => {
+      readyState = WS_ABERTO_TESTE
+      for (const ouvinte of ouvintesDeOpen) ouvinte()
+    },
+    fechar: () => {
+      readyState = WS_FECHADO_TESTE
+      for (const ouvinte of ouvintesDeClose) ouvinte()
+    },
+  }
+}
+const WS_ABERTO_TESTE = 1
+const WS_FECHADO_TESTE = 3
 
 const definirGlobaisZk = (rules: StampedRule[], sha: string): void => {
   const w = window as unknown as { __ZK_RULES: StampedRule[]; __ZK_SHA: string }
@@ -1172,5 +1213,50 @@ describe('breadcrumb pai/filho (M2) — navegação a partir do painel', () => {
     document.elementFromPoint = () => host
     clicarEm(root.getElementById('zk-nav-filho')!)
     expect(root.querySelector('.zk-breadcrumb-sel')?.textContent).toBe('#e1')
+  })
+})
+
+describe('correção da corrida — enviar antes do socket abrir não estoura em "conexão perdida" falsa', () => {
+  it('mensagens mandadas ANTES do socket abrir chegam ao bruto, em ordem, depois que ele abre', () => {
+    const { bruto, abrir } = criarSocketBrutoFalso()
+    const socket = criarSocketComFila(bruto)
+
+    // Socket ainda em CONNECTING: mandar aqui não pode estourar nem chegar
+    // direto no `send` bruto — tem que ficar na fila.
+    socket.send('primeira')
+    socket.send('segunda')
+    expect(bruto.send).not.toHaveBeenCalled()
+
+    abrir()
+
+    expect(bruto.send).toHaveBeenNthCalledWith(1, 'primeira')
+    expect(bruto.send).toHaveBeenNthCalledWith(2, 'segunda')
+    expect(bruto.send).toHaveBeenCalledTimes(2)
+  })
+
+  it('mensagem mandada com o socket JÁ aberto vai direto pro bruto, sem passar pela fila', () => {
+    const { bruto, abrir } = criarSocketBrutoFalso()
+    const socket = criarSocketComFila(bruto)
+    abrir()
+
+    socket.send('direto')
+
+    expect(bruto.send).toHaveBeenCalledTimes(1)
+    expect(bruto.send).toHaveBeenCalledWith('direto')
+  })
+
+  it('socket que fecha sem nunca abrir: o aviso de conexão perdida aparece, e a mensagem enfileirada não é entregue', () => {
+    const { bruto, fechar } = criarSocketBrutoFalso()
+    const socket = criarSocketComFila(bruto)
+    const { root } = montar({ criarSocket: () => socket })
+
+    socket.send('nunca deveria sair') // fica na fila — socket ainda CONNECTING
+
+    fechar() // fecha sem nunca ter aberto
+
+    const texto = root.querySelector('.painel')?.textContent ?? ''
+    expect(texto.toLowerCase()).toContain('conexão perdida')
+    // a mensagem enfileirada foi descartada, não entregue tardiamente.
+    expect(bruto.send).not.toHaveBeenCalled()
   })
 })
