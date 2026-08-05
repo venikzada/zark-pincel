@@ -200,6 +200,33 @@ describe('desfazer e refazer', () => {
     ws.close()
   })
 
+  it('redo recusado é ESTÁVEL: o passo não se perde — restaurar o arquivo faz o redo funcionar', async () => {
+    const { ws, arquivo } = await abrir()
+    const sha = await shaAtual()
+
+    const editado = await trocar(ws, editar(sha, '30px'))
+    expect(editado.type).toBe('ok')
+    const desfeito = await trocar(ws, { type: 'undo' })
+    expect(desfeito.type).toBe('undo-ok')
+    const depoisDoUndo = readFileSync(arquivo, 'utf8')
+
+    // outro agente mexe no arquivo enquanto o redo ainda está pendente
+    const comTrabalhoExterno = depoisDoUndo.replace('<body>', '<body>\n<p>trabalho de outro agente</p>')
+    writeFileSync(arquivo, comTrabalhoExterno, 'utf8')
+
+    const recusado = await trocar(ws, { type: 'redo' })
+    expect(recusado.type).toBe('undo-recusado')
+    expect(readFileSync(arquivo, 'utf8')).toContain('trabalho de outro agente')
+
+    // o usuário restaura o arquivo ao que o servidor esperava — o passo de
+    // redo não pode ter sido perdido na recusa anterior
+    writeFileSync(arquivo, depoisDoUndo, 'utf8')
+    const agoraVai = await trocar(ws, { type: 'redo' })
+    expect(agoraVai.type).toBe('undo-ok')
+    expect(readFileSync(arquivo, 'utf8')).toContain('font-size: 30px')
+    ws.close()
+  })
+
   it('depois de uma recusa, o passo NÃO foi perdido: recarregando o estado, desfazer volta a funcionar', async () => {
     const { ws, arquivo } = await abrir()
     let sha = ((await fetch(`http://127.0.0.1:${servidor!.port}/__zk/state`).then(r => r.json())) as { sha: string }).sha
