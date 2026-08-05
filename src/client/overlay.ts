@@ -1,6 +1,6 @@
 import { activeMedia, resolveGoverning, specificityOf, applyWrittenValue, type Governing } from './cascade.js'
 import { isStepAdjustable, scaleDeclaredValue, VALUE_NOT_ADJUSTABLE_MESSAGE } from './css-value.js'
-import { PASSO_BASE, deltaDaTecla, estaDigitando } from './keyboard.js'
+import { PASSO_BASE, deltaDaTecla, estaDigitando, acaoDeDesfazer, alvoDoEvento } from './keyboard.js'
 import { podeEditarTexto, iniciarEdicao } from './edit-text.js'
 import { montarPainel } from './panel/index.js'
 import { coletarContexto } from './handoff.js'
@@ -182,12 +182,15 @@ interface RegraEscrita {
 
 /** Respostas possíveis do servidor, na forma do protocolo descrito em serve.ts. */
 export type ServerMsg =
-  | { type: 'ok'; sha: string; level: number; targets: number; avisoGit?: string; rule?: RegraEscrita }
+  | { type: 'ok'; sha: string; level: number; targets: number; avisoGit?: string; rule?: RegraEscrita; podeDesfazer?: boolean }
   | { type: 'confirm'; targets: number; selector: string; level: number }
   | { type: 'conflict' }
   | { type: 'error'; message: string }
   | { type: 'handoff-ok'; linha: string; arquivo: string; prompt: string }
   | { type: 'diff-ok'; git: boolean; texto: string }
+  | { type: 'undo-ok'; sha: string; descricao: string; podeDesfazer: boolean; podeRefazer: boolean }
+  | { type: 'undo-vazio'; motivo: string }
+  | { type: 'undo-recusado'; motivo: string }
 
 /**
  * Guarda de tipo real na fronteira que recebe dado do WebSocket (mensagem do
@@ -213,6 +216,7 @@ function ehRespostaServidor(v: unknown): v is ServerMsg {
         && typeof m.targets === 'number'
         && (m.avisoGit === undefined || typeof m.avisoGit === 'string')
         && (m.rule === undefined || ehRegraEscrita(m.rule))
+        && (m.podeDesfazer === undefined || typeof m.podeDesfazer === 'boolean')
     case 'confirm':
       return typeof m.targets === 'number' && typeof m.selector === 'string' && typeof m.level === 'number'
     case 'conflict':
@@ -223,6 +227,14 @@ function ehRespostaServidor(v: unknown): v is ServerMsg {
       return typeof m.linha === 'string' && typeof m.arquivo === 'string' && typeof m.prompt === 'string'
     case 'diff-ok':
       return typeof m.git === 'boolean' && typeof m.texto === 'string'
+    case 'undo-ok':
+      return typeof m.sha === 'string'
+        && typeof m.descricao === 'string'
+        && typeof m.podeDesfazer === 'boolean'
+        && typeof m.podeRefazer === 'boolean'
+    case 'undo-vazio':
+    case 'undo-recusado':
+      return typeof m.motivo === 'string'
     default:
       return false
   }
@@ -526,6 +538,55 @@ export function montarOverlay(root: ShadowRoot, enviar: (m: unknown) => void): O
   let avisoGitDaSessao: string | null = null
   /** Texto do último "Ver alterações" — `null` enquanto o usuário não pediu. */
   let textoDoDiff: string | null = null
+  /**
+   * Existe passo pra desfazer AGORA — o servidor manda no `ok` de cada
+   * gravação. É o que faz a faixa oferecer o Ctrl+Z em vez de deixar o
+   * atalho existir sem ninguém saber que ele existe.
+   */
+  let podeDesfazerAgora = false
+  /**
+   * Qual das duas ações o usuário disparou por último. O servidor responde
+   * `undo-ok` tanto pra desfazer quanto pra refazer (é a mesma gravação) —
+   * quem sabe qual foi é quem mandou.
+   */
+  let ultimaAcaoDeDesfazer: 'undo' | 'redo' | null = null
+
+  /**
+   * Confirmação do desfazer que precisa ATRAVESSAR o `location.reload()`.
+   * Sem isto, o usuário aperta Ctrl+Z, a página pisca, e ele não sabe o que
+   * foi desfeito nem que Ctrl+Shift+Z refaz — `descricao`/`podeRefazer` são
+   * descartados antes de qualquer coisa aparecer na tela. `sessionStorage`
+   * (não `localStorage`): desfazer é da SESSÃO, e a aba fechada zera junto.
+   */
+  const CHAVE_AVISO_DESFAZER = 'zk-pincel-aviso-desfazer'
+
+  /**
+   * Lê e LIMPA o aviso na mesma passada — se ficasse guardado, um recarregamento
+   * manual mais tarde repetiria a mensagem como se algo tivesse acabado de ser
+   * desfeito. Tudo em `try`: `sessionStorage` estoura em contexto sem
+   * armazenamento (arquivo local com restrição, modo restrito do navegador), e
+   * isso não pode derrubar a barra inteira.
+   */
+  const consumirAvisoDeDesfazer = (): string | null => {
+    try {
+      const guardado = sessionStorage.getItem(CHAVE_AVISO_DESFAZER)
+      if (guardado !== null) sessionStorage.removeItem(CHAVE_AVISO_DESFAZER)
+      return guardado
+    } catch {
+      return null
+    }
+  }
+
+  const guardarAvisoDeDesfazer = (texto: string): void => {
+    try {
+      sessionStorage.setItem(CHAVE_AVISO_DESFAZER, texto)
+    } catch {
+      /* sem armazenamento: o desfazer já aconteceu no arquivo, só o aviso se perde */
+    }
+  }
+
+  /** Aviso do desfazer que sobreviveu ao reload — mostrado na faixa e zerado na próxima gravação. */
+  let avisoDeDesfazer: string | null = consumirAvisoDeDesfazer()
 
   /** HH:MM local — o usuário confere contra o relógio dele, não contra um ISO. */
   const horaAgora = (): string => {
@@ -541,15 +602,19 @@ export function montarOverlay(root: ShadowRoot, enviar: (m: unknown) => void): O
    */
   const renderizarEstado = (): void => {
     const plural = edicoesDaSessao === 1 ? 'edição' : 'edições'
-    const resumo = horaDaUltimaGravacao === null
+    const base = horaDaUltimaGravacao === null
       ? `nenhuma edição ainda · ${arquivoEmEdicao}`
       : `✓ salvo · ${arquivoEmEdicao} · ${horaDaUltimaGravacao} · ${edicoesDaSessao} ${plural}`
+    // `podeDesfazer` vem do `ok` do servidor: o atalho só é anunciado quando
+    // existe passo pra desfazer de verdade.
+    const resumo = podeDesfazerAgora ? `${base} · Ctrl+Z desfaz` : base
 
     estado.innerHTML = `
       <div class="zk-estado-linha">
         <span class="zk-estado-txt${horaDaUltimaGravacao ? ' zk-estado-salvo' : ''}">${escaparHtml(resumo)}</span>
         <button type="button" id="zk-ver-alteracoes">Ver alterações</button>
       </div>
+      ${avisoDeDesfazer === null ? '' : `<div class="zk-estado-txt zk-estado-salvo" id="zk-aviso-desfazer">${escaparHtml(avisoDeDesfazer)}</div>`}
       ${avisoGitDaSessao ? `<div class="aviso">${escaparHtml(avisoGitDaSessao)}</div>` : ''}
       ${textoDoDiff === null ? '' : `<textarea class="zk-diff" id="zk-diff" readonly spellcheck="false">${escaparHtml(textoDoDiff)}</textarea>`}`
 
@@ -971,12 +1036,30 @@ export function montarOverlay(root: ShadowRoot, enviar: (m: unknown) => void): O
    * pergunta está pendente, pra não disparar um ajuste por engano.
    */
   const aoTeclado = (e: KeyboardEvent): void => {
-    if (estaDigitando(e.target)) return
+    // `alvoDoEvento`, não `e.target`: a textarea do "Pedir pra IA" está numa
+    // shadow root, e o retargeting entregaria o HOST aqui — ver keyboard.ts.
+    if (estaDigitando(alvoDoEvento(e))) return
 
     if (confirmPendente) {
       if (e.key === '1') { e.preventDefault(); responderMudarTodos() }
       else if (e.key === '2') { e.preventDefault(); responderSoEste() }
       else if (e.key === 'Escape') { e.preventDefault(); responderCancelar() }
+      return
+    }
+
+    // Desfazer/refazer. Não exige seleção: desfazer é sobre o ARQUIVO, não
+    // sobre o elemento selecionado. A guarda de `estaDigitando` já rodou na
+    // primeira linha desta função — com o cursor num texto em edição, Ctrl+Z
+    // é o desfazer nativo do campo, e sequestrá-lo destruiria a edição em
+    // andamento em vez de ajudar.
+    const desfazer = acaoDeDesfazer(e)
+    if (desfazer) {
+      e.preventDefault()
+      // Guardado ANTES do envio: a resposta (`undo-ok`) é a mesma pras duas
+      // ações, e é isto que diz se o aviso na faixa fala "desfeito" ou
+      // "refeito".
+      ultimaAcaoDeDesfazer = desfazer
+      enviar({ type: desfazer })
       return
     }
 
@@ -1078,6 +1161,10 @@ export function montarOverlay(root: ShadowRoot, enviar: (m: unknown) => void): O
         edicoesDaSessao++
         horaDaUltimaGravacao = horaAgora()
         avisoGitDaSessao = msg.avisoGit ?? null
+        podeDesfazerAgora = msg.podeDesfazer ?? podeDesfazerAgora
+        // Gravação nova: o aviso do desfazer anterior deixou de ser o que
+        // acabou de acontecer — some em vez de virar recibo velho na tela.
+        avisoDeDesfazer = null
         renderizarEstado()
 
         const avisoGit = msg.avisoGit ? `<div class="aviso">${msg.avisoGit}</div>` : ''
@@ -1153,6 +1240,33 @@ export function montarOverlay(root: ShadowRoot, enviar: (m: unknown) => void): O
         else definirConteudo(msgIA)
         ligarCopiarPrompt()
         break
+      }
+
+      case 'undo-ok': {
+        // O reload descarta `descricao`/`podeDesfazer`/`podeRefazer` antes de
+        // qualquer coisa aparecer — sem guardar isto, o usuário aperta Ctrl+Z,
+        // a página pisca, e ele não sabe O QUE foi desfeito nem que dá pra
+        // refazer. A faixa de estado remontada mostra e limpa (spec §4.2/§4.4).
+        const refazendo = ultimaAcaoDeDesfazer === 'redo'
+        guardarAvisoDeDesfazer(refazendo
+          ? `refeito: ${msg.descricao} · Ctrl+Z desfaz`
+          : `desfeito: ${msg.descricao} · Ctrl+Shift+Z refaz`)
+
+        // Recarrega em vez de tentar reverter o DOM: desfazer pode ter
+        // revertido texto, CSS ou (no M6) a estrutura do HTML. Só recarregar
+        // garante que a tela corresponde ao arquivo.
+        location.reload()
+        return
+      }
+      case 'undo-vazio':
+      case 'undo-recusado': {
+        // Mesmo padrão do `handoff-ok` acima: quem tinha um elemento
+        // selecionado não pode perder o painel dele por causa de um aviso —
+        // o aviso entra COMO mensagem no topo da seleção, não no lugar dela.
+        const avisoUndo = `<div class="aviso">${escaparHtml(msg.motivo)}</div>`
+        if (alvo) renderizarSelecao(avisoUndo)
+        else definirConteudo(avisoUndo)
+        return
       }
     }
   }

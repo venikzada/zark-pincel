@@ -113,6 +113,64 @@ describe.skipIf(!chromePath)('aceitação em Chrome real (CDP) — painel, sele�
       { message: mensagem },
     )
 
+  /**
+   * `.painel` tem `max-height` com scroll interno — com outros grupos
+   * abertos (ex.: Espaçamento, num `<div>`), um elemento mais abaixo na
+   * barra pode nascer FORA da área visível (recortada pelo overflow) ou
+   * até fora do viewport da janela. `scrollIntoView` dentro do próprio
+   * `.painel` traz o elemento pra dentro da parte visível antes de
+   * medir/clicar — sem isso, o clique pode mirar num ponto fora da janela
+   * e não acertar nada (defeito reproduzido manualmente: y calculado >
+   * innerHeight, o clique não abria nem gravava nada).
+   *
+   * Mora no escopo da SUÍTE (não do describe do handoff) porque o teste de
+   * desfazer na textarea precisa exatamente da mesma medição — duplicá-la
+   * criaria duas versões da mesma regra de clique.
+   */
+  const pontoClicavelNoShadow = (seletor: string): Promise<{ x: number; y: number }> =>
+    waitFor(
+      () => evaluate<{ x: number; y: number } | null>(cdp, `
+        (() => {
+          const h = ${ACHAR_HOST};
+          const el = h.shadowRoot.querySelector(${JSON.stringify(seletor)});
+          if (!el) return null;
+          el.scrollIntoView({ block: 'center' });
+          const r = el.getBoundingClientRect();
+          if (r.width <= 0 || r.height <= 0) return null;
+          const x = r.left + r.width / 2, y = r.top + r.height / 2;
+          if (x < 0 || y < 0 || x > window.innerWidth || y > window.innerHeight) return null;
+          return { x, y };
+        })()
+      `),
+      { message: `"${seletor}" nunca ficou num ponto clicável dentro da janela` },
+    )
+
+  /**
+   * Espera o WebSocket da página estar de fato ABERTO — não só o overlay
+   * montado. `bootstrap()` cria o socket e monta a UI no mesmo tique, mas o
+   * socket ainda está CONNECTING: um `send` nesse instante estoura e a
+   * mensagem se perde. Depois de um `location.reload()` (que todo `undo-ok`
+   * dispara) essa janela é real, e a tecla seguinte cairia no vazio.
+   *
+   * A prova é um ida-e-volta de verdade pelo socket: pedir o diff pelo botão
+   * da faixa e ver a resposta virar campo na tela. O clique é repetido a cada
+   * volta porque o primeiro pode ter sido justamente o que se perdeu —
+   * pedir o diff de novo é idempotente (é uma leitura).
+   */
+  const esperarSocketAberto = (): Promise<true> =>
+    waitFor(
+      async () => {
+        const respondeu = await evaluate<boolean>(cdp, `
+          !!(${ACHAR_HOST} && ${ACHAR_HOST}.shadowRoot.getElementById('zk-diff'))
+        `)
+        if (respondeu) return true
+        const botao = await pontoClicavelNoShadow('#zk-ver-alteracoes')
+        await clickAt(cdp, botao.x, botao.y)
+        return null
+      },
+      { message: 'o WebSocket da página recarregada nunca respondeu — o socket não abriu' },
+    )
+
   beforeAll(async () => {
     if (!chromePath) return   // describe.skipIf já pulou a suíte; nada a montar
 
@@ -1072,34 +1130,6 @@ describe.skipIf(!chromePath)('aceitação em Chrome real (CDP) — painel, sele�
         })()
       `)
 
-    /**
-     * `.painel` tem `max-height` com scroll interno — com outros grupos
-     * abertos (ex.: Espaçamento, num `<div>`), um elemento mais abaixo na
-     * barra pode nascer FORA da área visível (recortada pelo overflow) ou
-     * até fora do viewport da janela. `scrollIntoView` dentro do próprio
-     * `.painel` traz o elemento pra dentro da parte visível antes de
-     * medir/clicar — sem isso, o clique pode mirar num ponto fora da janela
-     * e não acertar nada (defeito reproduzido manualmente: y calculado >
-     * innerHeight, o clique não abria nem gravava nada).
-     */
-    const pontoClicavelNoShadow = (seletor: string): Promise<{ x: number; y: number }> =>
-      waitFor(
-        () => evaluate<{ x: number; y: number } | null>(cdp, `
-          (() => {
-            const h = ${ACHAR_HOST};
-            const el = h.shadowRoot.querySelector(${JSON.stringify(seletor)});
-            if (!el) return null;
-            el.scrollIntoView({ block: 'center' });
-            const r = el.getBoundingClientRect();
-            if (r.width <= 0 || r.height <= 0) return null;
-            const x = r.left + r.width / 2, y = r.top + r.height / 2;
-            if (x < 0 || y < 0 || x > window.innerWidth || y > window.innerHeight) return null;
-            return { x, y };
-          })()
-        `),
-        { message: `"${seletor}" nunca ficou num ponto clicável dentro da janela` },
-      )
-
     const abrirGrupoIAEAcharBotao = async (): Promise<{ x: number; y: number }> => {
       if (!(await grupoIAAberto())) {
         const pontoSummary = await pontoClicavelNoShadow('.zk-grupo:has(.zk-ia) summary')
@@ -1325,6 +1355,179 @@ describe.skipIf(!chromePath)('aceitação em Chrome real (CDP) — painel, sele�
       expect(visto.temBotao).toBe(true)
       expect(visto.referencia).toContain('.zark-pincel/pedidos/')
     }, 20_000)
+  })
+
+  describe('desfazer em Chrome real', () => {
+    it('editar, Ctrl+Z, e o arquivo em disco volta ao conteúdo INTEGRAL anterior', async () => {
+      const antesDeTudo = readFileSync(file, 'utf8')
+
+      // o teste anterior desta suíte (handoff pra IA) deixa a página rolada
+      // para uma seção abaixo — reassenta em .hero h1 antes de medir o
+      // retângulo, senão o clique cai fora do viewport (mesmo padrão de
+      // scrollIntoViewAndSettle usado nos outros testes deste arquivo).
+      await scrollIntoViewAndSettle(cdp, '.hero h1')
+
+      const alvo = await evaluate<{ x: number; y: number } | null>(cdp, RETANGULO_DE('.hero h1'))
+      if (!alvo) throw new Error('.hero h1 não foi encontrado na página')
+      await clickAt(cdp, alvo.x, alvo.y)
+      await waitFor(async () => (await painelTexto()).includes('h1') ? true : null,
+        { message: 'o painel não mostrou a seleção do .hero h1' })
+
+      const painelAntes = await painelTexto()
+      await pressKey(cdp, 'ArrowUp')
+      const depoisDaEdicao = await esperarGravacaoConfirmada(
+        antesDeTudo, painelAntes, 'o ArrowUp não gravou nada no disco',
+      )
+      expect(depoisDaEdicao).not.toBe(antesDeTudo)
+
+      // SEGUNDA edição, pra que o segundo Ctrl+Z tenha o que desfazer.
+      const painelDepoisDaPrimeira = await painelTexto()
+      await pressKey(cdp, 'ArrowUp')
+      const depoisDaSegunda = await esperarGravacaoConfirmada(
+        depoisDaEdicao, painelDepoisDaPrimeira, 'o segundo ArrowUp não gravou nada no disco',
+      )
+      expect(depoisDaSegunda).not.toBe(depoisDaEdicao)
+
+      // Marca o documento ATUAL: quando esta marca some e `__ZK_RULES` volta,
+      // a página recarregou de verdade e o overlay remontou — sem isso, a
+      // checagem de `__ZK_RULES` poderia passar no documento VELHO, ainda
+      // antes do reload começar, e o segundo Ctrl+Z sairia pela conexão antiga
+      // (justamente o que este teste existe pra não deixar acontecer).
+      await evaluate(cdp, `window.__zkAntesDoReload = true`)
+      await pressKey(cdp, 'z', { ctrl: true })
+
+      // A resposta `undo-ok` recarrega a página; o disco volta antes disso.
+      await waitFor(
+        async () => (readFileSync(file, 'utf8') === depoisDaEdicao ? true : null),
+        { message: 'o Ctrl+Z não devolveu o arquivo ao conteúdo anterior' },
+      )
+
+      // SEGUNDO Ctrl+Z — e este é o ponto: o `undo-ok` anterior recarregou a
+      // página, então esta tecla chega por uma conexão WebSocket NOVA. A pilha
+      // vive no closure de serve(), não por conexão; sem este passo, um refator
+      // que a movesse pra dentro de `wss.on('connection')` passaria em toda a
+      // suíte e quebraria o produto no segundo Ctrl+Z.
+      await waitFor(
+        () => evaluate<boolean>(cdp, `
+          typeof window.__zkAntesDoReload === 'undefined' && typeof window.__ZK_RULES !== 'undefined'
+        `),
+        { message: 'a página não recarregou (ou o overlay não remontou) depois do primeiro Ctrl+Z' },
+      )
+      await esperarSocketAberto()
+      await pressKey(cdp, 'z', { ctrl: true })
+
+      const voltou = await waitFor(
+        async () => (readFileSync(file, 'utf8') === antesDeTudo ? true : null),
+        { message: 'o segundo Ctrl+Z (por uma conexão nova) não desfez a primeira edição' },
+      )
+      expect(voltou).toBe(true)
+      expect(readFileSync(file, 'utf8')).toBe(antesDeTudo)
+    }, 60_000)
+
+    it('Ctrl+Z com o cursor DENTRO de um texto em edição não desfaz a gravação anterior', async () => {
+      // espera o overlay remontar depois do reload do teste anterior
+      await waitFor(async () => (await painelTexto()) !== null ? true : null,
+        { message: 'o overlay não remontou depois do reload' })
+
+      const alvo = await evaluate<{ x: number; y: number } | null>(cdp, RETANGULO_DE('.hero h1'))
+      if (!alvo) throw new Error('.hero h1 não foi encontrado na página')
+      await clickAt(cdp, alvo.x, alvo.y)
+      const painelAntes = await painelTexto()
+      const antesDaEdicao = readFileSync(file, 'utf8')
+
+      await pressKey(cdp, 'ArrowUp')
+      const comEdicao = await esperarGravacaoConfirmada(
+        antesDaEdicao, painelAntes, 'o ArrowUp não gravou nada no disco',
+      )
+
+      // entra em edição de texto em OUTRO elemento
+      const paragrafo = await evaluate<{ x: number; y: number } | null>(cdp, RETANGULO_DE('.hero-sub'))
+      if (!paragrafo) throw new Error('.hero-sub não foi encontrado na página')
+      await dblClickAt(cdp, paragrafo.x, paragrafo.y)
+      await waitFor(
+        async () => (await evaluate<boolean>(cdp, `!!document.querySelector('[contenteditable="true"]')`)) ? true : null,
+        { message: 'o duplo-clique não entrou em edição de texto' },
+      )
+
+      await pressKey(cdp, 'z', { ctrl: true })
+
+      // Dá tempo de um desfazer indevido chegar ao disco antes de afirmar que não chegou.
+      await new Promise(r => setTimeout(r, 1500))
+      expect(readFileSync(file, 'utf8')).toBe(comEdicao)
+    }, 40_000)
+
+    it('Ctrl+Z com o cursor na textarea de "Pedir pra IA" não desfaz nem recarrega — o pedido digitado sobrevive', async () => {
+      // Este caso SÓ aparece em Chrome real: a textarea vive numa shadow root
+      // aberta, e o retargeting faz `e.target`, visto do `document`, ser o
+      // HOST (uma div comum) — não a textarea. happy-dom não implementa
+      // retargeting, então a suíte rápida garante o oposto do comportamento
+      // real. Só `composedPath()[0]` entrega o elemento de verdade.
+      await pressKey(cdp, 'Escape')   // sai da edição de texto do teste anterior
+
+      await scrollIntoViewAndSettle(cdp, '.hero h1')
+      const alvo = await evaluate<{ x: number; y: number } | null>(cdp, RETANGULO_DE('.hero h1'))
+      if (!alvo) throw new Error('.hero h1 não foi encontrado na página')
+      await clickAt(cdp, alvo.x, alvo.y)
+      await waitFor(async () => (await painelTexto()).includes('h1') ? true : null,
+        { message: 'o painel não mostrou a seleção do .hero h1' })
+
+      // Precisa existir algo pra desfazer: sem isso o Ctrl+Z sequestrado
+      // responderia `undo-vazio` e o teste passaria sem provar nada.
+      const painelAntes = await painelTexto()
+      const antesDaEdicao = readFileSync(file, 'utf8')
+      await pressKey(cdp, 'ArrowUp')
+      const comEdicao = await esperarGravacaoConfirmada(
+        antesDaEdicao, painelAntes, 'o ArrowUp não gravou nada no disco',
+      )
+      expect(comEdicao).not.toBe(antesDaEdicao)
+
+      // abre o grupo "Pedir pra IA" (só clica se estiver fechado — clicar num
+      // <details> já aberto o FECHARIA). `<details>` fechado ainda tem os
+      // filhos no DOM, então a checagem olha `details.open`, não a presença.
+      const grupoAberto = (): Promise<boolean> => evaluate<boolean>(cdp, `
+        (() => {
+          const h = ${ACHAR_HOST};
+          const ta = h.shadowRoot.querySelector('.zk-ia-tx');
+          return !!(ta && ta.closest('details')?.open);
+        })()
+      `)
+      if (!(await grupoAberto())) {
+        const summary = await pontoClicavelNoShadow('.zk-grupo:has(.zk-ia) summary')
+        await clickAt(cdp, summary.x, summary.y)
+        await waitFor(grupoAberto, { message: 'o grupo "Pedir pra IA" não abriu' })
+      }
+
+      // clica DENTRO da textarea e digita o pedido
+      const campo = await pontoClicavelNoShadow('.zk-ia-tx')
+      await clickAt(cdp, campo.x, campo.y)
+      const PEDIDO = 'quero mais respiro entre os cards'
+      await insertText(cdp, PEDIDO)
+
+      const valorDaTextarea = (): Promise<string | null> => evaluate<string | null>(cdp, `
+        (() => {
+          const host = ${ACHAR_HOST};
+          const t = host && host.shadowRoot.querySelector('.zk-ia-tx');
+          return t ? t.value : null;
+        })()
+      `)
+      expect(await valorDaTextarea(), 'o texto não entrou na textarea').toBe(PEDIDO)
+
+      await pressKey(cdp, 'z', { ctrl: true })
+
+      // Dá tempo de um desfazer indevido chegar ao disco (e do reload que ele
+      // dispara acontecer) antes de afirmar que nada disso aconteceu.
+      await new Promise(r => setTimeout(r, 1500))
+      expect(readFileSync(file, 'utf8'), 'o Ctrl+Z na textarea reverteu o arquivo').toBe(comEdicao)
+      // o pedido continuar na tela é a prova de que a página NÃO recarregou
+      expect(await valorDaTextarea(), 'a página recarregou e apagou o pedido digitado').toBe(PEDIDO)
+      // Timeout FOLGADO de propósito. Medido com marcas de tempo: tudo até o
+      // Ctrl+Z leva ~350ms, e depois dele o canal CDP inteiro fica lento por
+      // dezenas de segundos (um `1+1` via Runtime.evaluate chegou a levar 20s)
+      // — o próprio `setTimeout` de 1500ms do Node passa a demorar ~4s. É uma
+      // degradação do CANAL de automação depois de uma tecla de edição no
+      // <textarea>, não do produto: as duas afirmações do teste (disco intacto,
+      // pedido preservado) valem em todas as execuções.
+    }, 120_000)
   })
 })
 

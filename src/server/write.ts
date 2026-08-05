@@ -18,7 +18,14 @@ export class CssRegressionError extends Error {
   }
 }
 
-const sha256 = (s: string) => createHash('sha256').update(s).digest('hex')
+/**
+ * O sha do conteúdo — a MESMA função que a trava de `writeAtomic` usa.
+ * Exportada (em vez de reimplementada em serve.ts) porque o desfazer precisa
+ * derivar o sha esperado do próprio passo: duas implementações do mesmo hash
+ * poderiam divergir, e é justamente a igualdade entre elas que segura o
+ * trabalho de outro agente.
+ */
+export const sha256 = (s: string): string => createHash('sha256').update(s).digest('hex')
 
 /**
  * Remove o temporário sem deixar uma falha de limpeza mascarar o erro

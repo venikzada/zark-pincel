@@ -5,10 +5,11 @@ import { load, type DocContext } from './load.js'
 import { stamp } from './stamp.js'
 import { Editor } from './apply.js'
 import { decide, execute, type PatchRequest } from './policy.js'
-import { writeAtomic, ShaConflictError } from './write.js'
+import { writeAtomic, ShaConflictError, sha256 } from './write.js'
 import { commitEdit, isRepo, headSha, diffSince } from './git.js'
 import { gravarPedido, linhaDoElemento, htmlDoFonte } from './handoff-store.js'
 import { buildPrompt } from './prompt.js'
+import { PilhaDeDesfazer } from './undo.js'
 import type { ContextoElemento, RegraQueBate } from '../client/handoff.js'
 
 export interface ServeOptions {
@@ -111,6 +112,19 @@ function ehDiffMsg(v: unknown): v is DiffMsg {
 }
 
 /**
+ * Desfazer e refazer. Guardas PRÓPRIAS, como `ehDiffMsg` — mensagens sem
+ * nenhum campo além do tipo continuam merecendo validação própria, e nada
+ * aqui afrouxa `ehPatch`.
+ */
+interface UndoMsg { type: 'undo' | 'redo' }
+
+function ehUndoMsg(v: unknown): v is UndoMsg {
+  if (typeof v !== 'object' || v === null) return false
+  const t = (v as Record<string, unknown>).type
+  return t === 'undo' || t === 'redo'
+}
+
+/**
  * Guarda de tipo real (não cast) na fronteira que recebe dado da rede.
  * Os `as Record<string, unknown>` internos são estreitamentos legítimos:
  * só acontecem depois de já termos confirmado via `typeof` que o valor é
@@ -155,6 +169,7 @@ export async function serve(opts: ServeOptions): Promise<PincelServer> {
   const shaGitDaSessao = usarGit ? headSha(dir) : null
   const arquivoEditado = basename(opts.file)
   let ctx: DocContext = load(opts.file)
+  const pilha = new PilhaDeDesfazer()
 
   const http: Server = createServer((req, res) => {
     if (req.url === '/__zk/state') {
@@ -248,6 +263,85 @@ export async function serve(opts: ServeOptions): Promise<PincelServer> {
         return
       }
 
+      if (ehUndoMsg(parsed)) {
+        const refazendo = parsed.type === 'redo'
+        const passo = refazendo ? pilha.refazer() : pilha.desfazer()
+        if (!passo) {
+          ws.send(JSON.stringify({
+            type: 'undo-vazio',
+            motivo: refazendo ? 'nada para refazer' : 'nada para desfazer',
+          }))
+          return
+        }
+
+        const conteudoAlvo = refazendo ? passo.depois : passo.antes
+        // O sha esperado vem do PRÓPRIO PASSO, nunca de `ctx.sha`. O
+        // invariante que o desfazer de fato precisa é "o arquivo está
+        // exatamente no estado que aquele passo produziu": pra desfazer, o
+        // disco tem que estar em `passo.depois`; pra refazer, em
+        // `passo.antes`. `ctx.sha` é estado global mutável, reescrito por
+        // vários caminhos (inclusive pelo `catch` do PATCH, que recarrega o
+        // arquivo no conflito) — confiar nele fazia o desfazer aceitar um
+        // disco que o outro agente já tinha mexido e apagar o trabalho dele
+        // dizendo `undo-ok`.
+        const esperado = sha256(refazendo ? passo.antes : passo.depois)
+        let shaGravado: string
+        try {
+          // MESMO writeAtomic de todas as gravações: herda a trava de sha, o
+          // reparse do CSS e a atomicidade. Nunca writeFileSync direto aqui.
+          shaGravado = writeAtomic(opts.file, conteudoAlvo, esperado).sha
+        } catch (e) {
+          // O passo VOLTA para a pilha: recusar não pode custar o passo além
+          // de custar o desfazer.
+          if (refazendo) pilha.desfazer()
+          else pilha.refazer()
+
+          if (e instanceof ShaConflictError) {
+            // A recusa é ESTÁVEL por construção: o sha esperado sai do passo,
+            // que não muda. Enquanto o disco não voltar ao estado que aquele
+            // passo produziu, toda tentativa recusa igual — e o desfazer volta
+            // a funcionar sozinho se o usuário desfizer a mudança externa.
+            // `ctx` também não é recarregado aqui: nada nesta recusa depende
+            // dele, e mexer nele só criaria efeito colateral sem razão.
+            ws.send(JSON.stringify({
+              type: 'undo-recusado',
+              motivo: 'o arquivo mudou fora da ferramenta desde essa edição — desfazer sobrescreveria essa mudança',
+            }))
+            return
+          }
+          ws.send(JSON.stringify({ type: 'error', message: e instanceof Error ? e.message : String(e) }))
+          return
+        }
+
+        // Daqui pra baixo o desfazer JÁ ESTÁ NO DISCO: nada abaixo pode
+        // devolver o passo à pilha nem fazer o cliente pensar que falhou —
+        // cursor e disco divergiriam e o próximo Ctrl+Z recusaria pra sempre.
+        // Por isso o `load` tem `try` PRÓPRIO, fora do bloco acima (hoje ele
+        // praticamente não estoura; no próximo milestone, resolvendo `.css`
+        // externo, passa a poder).
+        if (usarGit) {
+          try {
+            commitEdit(dir, basename(opts.file), `pincel: ${refazendo ? 'refazer' : 'desfazer'} ${passo.descricao}`)
+          } catch {
+            /* o desfazer já está no disco; falha de commit não o invalida */
+          }
+        }
+        try {
+          ctx = load(opts.file)
+        } catch {
+          /* idem: o disco já mudou — `ctx` desatualizado vira `conflict` na
+             próxima edição, que é recuperável; devolver o passo não seria. */
+        }
+        ws.send(JSON.stringify({
+          type: 'undo-ok',
+          sha: shaGravado,
+          descricao: passo.descricao,
+          podeDesfazer: pilha.podeDesfazer(),
+          podeRefazer: pilha.podeRefazer(),
+        }))
+        return
+      }
+
       if (!ehPatch(parsed)) {
         ws.send(JSON.stringify({ type: 'error', message: 'mensagem inválida' }))
         return
@@ -277,9 +371,19 @@ export async function serve(opts: ServeOptions): Promise<PincelServer> {
         const ed = new Editor(ctx)
         execute(ed, ctx, msg.req, d)
 
-        const { sha } = writeAtomic(opts.file, ed.toString(), ctx.sha)
+        const antesDaGravacao = ctx.html
+        const conteudoNovo = ed.toString()
+
+        // A MESMA frase serve de mensagem de commit e de descrição do passo
+        // de desfazer — duas versões do mesmo texto divergiriam.
+        const descricao = msg.req.kind === 'text'
+          ? `texto #${msg.req.zkId}`
+          : `${msg.req.media ? `${msg.req.selector} @${msg.req.media}` : msg.req.selector} ${msg.req.prop}`
+
+        const { sha } = writeAtomic(opts.file, conteudoNovo, ctx.sha)
         // Daqui pra baixo a edição JÁ ESTÁ NO DISCO: nada abaixo pode fazer
         // o cliente pensar que a edição falhou.
+        pilha.registrar({ antes: antesDaGravacao, depois: conteudoNovo, descricao })
 
         // C9 (defeito 1): o servidor sabe exatamente o que acabou de
         // escrever — devolve isso pro cliente atualizar `__ZK_RULES`/o
@@ -299,17 +403,17 @@ export async function serve(opts: ServeOptions): Promise<PincelServer> {
         let avisoGit: string | undefined
         if (usarGit) {
           try {
-            const mensagemCommit = msg.req.kind === 'text'
-              ? `pincel: texto #${msg.req.zkId}`
-              : `pincel: ${msg.req.media ? `${msg.req.selector} @${msg.req.media}` : msg.req.selector} ${msg.req.prop}`
-            commitEdit(dir, basename(opts.file), mensagemCommit)
+            commitEdit(dir, basename(opts.file), `pincel: ${descricao}`)
           } catch (e) {
             avisoGit = `edição salva, mas o commit do git falhou: ${e instanceof Error ? e.message : String(e)}`
           }
         }
 
         ctx = load(opts.file)
-        ws.send(JSON.stringify({ type: 'ok', sha, level: d.level, targets: d.targets, avisoGit, rule }))
+        ws.send(JSON.stringify({
+          type: 'ok', sha, level: d.level, targets: d.targets, avisoGit, rule,
+          podeDesfazer: pilha.podeDesfazer(),
+        }))
       } catch (e) {
         if (e instanceof ShaConflictError) {
           ctx = load(opts.file)

@@ -14,10 +14,66 @@ export interface WebSocketLike {
   onClose(ouvinte: () => void): void
 }
 
-function criarSocketPadrao(): WebSocketLike {
-  const ws = new WebSocket(`ws://${location.host}`)
+// readyState do WebSocket — repetido aqui (em vez de `WebSocket.OPEN` etc.)
+// só para que `criarSocketComFila` não dependa da classe global, e assim um
+// objeto falso de teste consiga implementar `SocketBruto` sem precisar
+// existir num navegador de verdade.
+const WS_ABERTO = 1
+const WS_FECHANDO = 2
+const WS_FECHADO = 3
+
+/**
+ * Recorte mínimo do WebSocket bruto que `criarSocketComFila` precisa
+ * enxergar. Um `WebSocket` real satisfaz isto naturalmente; existe como
+ * interface própria (em vez de usar a classe `WebSocket` direto) só para o
+ * teste conseguir injetar um objeto falso com controle total sobre
+ * `readyState` — sem isso, a fila só seria testável abrindo uma conexão de
+ * rede de verdade.
+ */
+export interface SocketBruto {
+  readonly readyState: number
+  send(dado: string): void
+  addEventListener(tipo: 'open', ouvinte: () => void): void
+  addEventListener(tipo: 'message', ouvinte: (ev: MessageEvent) => void): void
+  addEventListener(tipo: 'close' | 'error', ouvinte: () => void): void
+}
+
+/**
+ * Envolve um socket bruto com uma fila de envio. `bootstrap()` cria o
+ * WebSocket e monta a UI no mesmo tique — o socket ainda está CONNECTING
+ * nesse instante, e um `send` direto nesse estado lança `InvalidStateError`.
+ * Sem a fila, esse erro cai no `catch` de `enviar` e aciona
+ * `avisarConexaoPerdida()` com a conexão perfeitamente saudável: a barra
+ * mente "conexão perdida" e a mensagem do usuário some sem nunca chegar ao
+ * servidor. Isso ficou fácil de acionar depois que `Ctrl+Z` passou a
+ * recarregar a página — desfazer vários passos seguidos passa várias vezes
+ * por essa janela de CONNECTING.
+ *
+ * Enquanto `readyState` não é OPEN, `send` enfileira em vez de mandar direto;
+ * a fila drena, em ordem, assim que o socket abre. Se o socket já está
+ * FECHANDO/FECHADO, a mensagem NÃO entra na fila — vai direto pro `ws.send`
+ * bruto, que lança, e esse erro é o que faz `enviar` (em bootstrap.ts)
+ * acionar o aviso de conexão perdida de verdade. Enfileirar também esse caso
+ * trocaria um erro falso por um silêncio falso: a mensagem ficaria presa
+ * numa fila que nunca vai drenar, e o usuário não veria nem o aviso nem a
+ * confirmação. Pelo mesmo motivo, se o socket fechar (ou nunca abrir) com
+ * algo ainda na fila, esse algo é descartado em silêncio aqui — mas não fica
+ * silencioso pro usuário, porque `onClose` (registrado por `bootstrap()`)
+ * dispara `avisarConexaoPerdida()` de qualquer forma.
+ */
+export function criarSocketComFila(ws: SocketBruto): WebSocketLike {
+  const fila: string[] = []
+  ws.addEventListener('open', () => {
+    for (const dado of fila.splice(0)) ws.send(dado)
+  })
   return {
-    send: dado => ws.send(dado),
+    send: dado => {
+      if (ws.readyState === WS_FECHANDO || ws.readyState === WS_FECHADO || ws.readyState === WS_ABERTO) {
+        ws.send(dado)
+      } else {
+        fila.push(dado)
+      }
+    },
     onMessage: ouvinte => ws.addEventListener('message', ev => ouvinte(String(ev.data))),
     onClose: ouvinte => {
       // Os dois: `close` é o caso normal (conexão caiu depois de aberta);
@@ -27,6 +83,10 @@ function criarSocketPadrao(): WebSocketLike {
       ws.addEventListener('error', ouvinte)
     },
   }
+}
+
+function criarSocketPadrao(): WebSocketLike {
+  return criarSocketComFila(new WebSocket(`ws://${location.host}`))
 }
 
 export interface BootstrapDeps {
