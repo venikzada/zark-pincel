@@ -28,8 +28,10 @@ export interface DocContext {
   fontes: FonteCss[]
   ignoradas: FolhaIgnorada[]
   /**
-   * @deprecated Derivado da última fonte inline (ou da última fonte, se
-   * não houver nenhuma inline). Existe só para a transição — os
+   * @deprecated Derivado da ÚLTIMA fonte inline (bloco `<style>`). Exige
+   * que exista pelo menos uma — sem `<style>` no documento, `load()`/`index()`
+   * lançam antes de este campo existir, mesmo que haja folhas `.css`
+   * externas válidas em `fontes`. Existe só para a transição — os
    * consumidores que ainda não migraram para N fontes leem daqui. Sai
    * quando o último deles migrar.
    */
@@ -54,8 +56,18 @@ const mapaMotivo: Record<FolhaIgnorada['motivo'], string> = {
   inexistente: 'arquivo não encontrado',
 }
 
-/** Monta a mensagem de erro quando nenhuma fonte de CSS sobrou editável. */
-function mensagemSemFonte(rotulo: string, ignoradas: FolhaIgnorada[]): string {
+/**
+ * Monta a mensagem de erro quando nenhuma fonte de CSS sobrou editável.
+ * `externasSemInline` cobre o caso em que folhas `.css` locais foram
+ * encontradas e são válidas, mas não há bloco `<style>` no documento — hoje
+ * só a fonte inline pode ser a de compatibilidade, então mesmo com um `.css`
+ * de verdade no disco o documento ainda é recusado.
+ */
+function mensagemSemFonte(
+  rotulo: string,
+  ignoradas: FolhaIgnorada[],
+  externasSemInline: FonteDescoberta[] = [],
+): string {
   const linhas = [
     `Nenhum CSS editável encontrado em ${rotulo}.`,
     'Procurei um bloco <style> e folhas .css locais.',
@@ -64,6 +76,12 @@ function mensagemSemFonte(rotulo: string, ignoradas: FolhaIgnorada[]): string {
     linhas.push('Ignoradas:')
     for (const i of ignoradas) {
       linhas.push(`  - ${i.href} (${mapaMotivo[i.motivo]})`)
+    }
+  }
+  if (externasSemInline.length > 0) {
+    linhas.push('Encontradas, mas ainda não editáveis nesta versão (sem <style> no documento):')
+    for (const f of externasSemInline) {
+      linhas.push(`  - ${f.arquivo}`)
     }
   }
   return linhas.join('\n')
@@ -130,12 +148,22 @@ function construirFontes(descobertas: FonteDescoberta[], html: string, shaHtml: 
   })
 }
 
-/** Fonte usada pelos campos de compatibilidade: última inline, ou última fonte se não houver inline. */
+/**
+ * Fonte usada pelos campos de compatibilidade: sempre a ÚLTIMA fonte
+ * inline. `montarContexto` garante que existe pelo menos uma antes de
+ * chamar esta função — sem fonte inline, o documento é recusado bem antes
+ * de chegar aqui, porque o resto do motor (Editor, findRule, etc.) ainda
+ * monta o `MagicString`/faz `walkRules` só sobre `ctx.root`/`ctx.cssStart`,
+ * que descrevem o HTML. Apontar essa compat pra uma fonte de arquivo faria
+ * o motor escrever offsets do `.css` por cima do HTML — corrupção
+ * silenciosa (é exatamente esse o bug que esta função existe pra evitar).
+ */
 function fonteCompat(fontes: FonteCss[]): FonteCss {
   for (let i = fontes.length - 1; i >= 0; i--) {
     if (fontes[i]!.tipo === 'inline') return fontes[i]!
   }
-  return fontes[fontes.length - 1]!
+  // montarContexto já garantiu uma fonte inline antes de chamar — não deveria acontecer.
+  throw new Error('Fonte de compatibilidade sem bloco <style> — bug interno em montarContexto.')
 }
 
 function montarContexto(doc: unknown, html: string, descoberta: { fontes: FonteDescoberta[]; ignoradas: FolhaIgnorada[] }, rotulo: string): DocContext {
@@ -143,6 +171,17 @@ function montarContexto(doc: unknown, html: string, descoberta: { fontes: FonteD
 
   if (descoberta.fontes.length === 0) {
     throw new Error(mensagemSemFonte(rotulo, descoberta.ignoradas))
+  }
+
+  // A compat (ctx.css/ctx.root/ctx.cssStart) só pode descrever o HTML — o
+  // resto do motor ainda escreve em cima dela como se fosse o único CSS.
+  // Sem bloco <style>, mesmo com folhas .css válidas em ctx.fontes, o
+  // documento continua sendo recusado (comportamento idêntico ao de antes
+  // desta task: HTML sem <style> nunca foi editável).
+  const temFonteInline = descoberta.fontes.some(f => f.tipo === 'inline')
+  if (!temFonteInline) {
+    const externas = descoberta.fontes.filter(f => f.tipo === 'arquivo')
+    throw new Error(mensagemSemFonte(rotulo, descoberta.ignoradas, externas))
   }
 
   const fontes = construirFontes(descoberta.fontes, html, shaHtml)

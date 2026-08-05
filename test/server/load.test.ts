@@ -150,4 +150,56 @@ describe('N fontes de CSS', () => {
     expect(ctx.root).toBe(ctx.fontes[0]?.root)
     expect(ctx.cssStart).toBe(ctx.fontes[0]?.base)
   })
+
+  it('sem <style> nenhum: mesmo com um .css externo válido, load() lança — a compat não pode apontar pra fora do HTML', () => {
+    // Reprodução do Critical da review: se a compat caísse na fonte
+    // externa, ctx.root/ctx.cssStart descreveriam o .css enquanto o Editor
+    // continua montando o MagicString sobre o HTML — corrupção silenciosa.
+    const dir = mkdtempSync(join(tmpdir(), 'load-so-externo-'))
+    try {
+      writeFileSync(join(dir, 'estilo.css'), '.a { color: red }', 'utf8')
+      const arquivoHtml = join(dir, 'index.html')
+      writeFileSync(arquivoHtml, `<html><head>
+<link rel="stylesheet" href="estilo.css">
+</head><body></body></html>`, 'utf8')
+
+      expect(() => load(arquivoHtml)).toThrow(/Nenhum CSS editável/)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('DUAS fontes inline: a compat aponta para a ÚLTIMA, não a primeira', () => {
+    const html = '<html><head><style>.a { color: red }</style><style>.b { color: blue }</style></head><body></body></html>'
+    const ctx = index(html)
+
+    expect(ctx.fontes).toHaveLength(2)
+    expect(ctx.fontes[0]?.css).toBe('.a { color: red }')
+    expect(ctx.fontes[1]?.css).toBe('.b { color: blue }')
+    // a compat é a ÚLTIMA fonte inline — a que vence a cascata
+    expect(ctx.css).toBe('.b { color: blue }')
+    expect(ctx.root).toBe(ctx.fontes[1]?.root)
+    expect(ctx.cssStart).toBe(ctx.fontes[1]?.base)
+  })
+
+  it('regressão: um <style> só, com .css externo junto — a compat continua apontando pro <style>', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'load-regressao-'))
+    try {
+      writeFileSync(join(dir, 'tokens.css'), '.card { padding: 8px }', 'utf8')
+      const arquivoHtml = join(dir, 'index.html')
+      writeFileSync(arquivoHtml, `<html><head>
+<link rel="stylesheet" href="tokens.css">
+<style>.card { padding: 16px }</style>
+</head><body></body></html>`, 'utf8')
+
+      const ctx = load(arquivoHtml)
+
+      expect(ctx.fontes).toHaveLength(2)
+      expect(ctx.root).toBe(ctx.fontes[1]?.root) // fontes[1] é o <style>
+      expect(ctx.css).toBe(ctx.fontes[1]?.css)
+      expect(ctx.cssStart).toBe(ctx.fontes[1]?.base)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
 })
