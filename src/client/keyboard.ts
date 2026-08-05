@@ -44,3 +44,22 @@ export function estaDigitando(alvo: EventTarget | null): boolean {
   const editavel = alvo.closest('[contenteditable]')
   return editavel !== null && editavel.getAttribute('contenteditable') !== 'false'
 }
+
+/**
+ * Decide se a combinação é desfazer, refazer, ou nenhum dos dois. Pura: não
+ * toca DOM nem rede — quem liga isto ao WebSocket é bootstrap.ts, que é
+ * também onde mora a guarda de `estaDigitando` (só lá existe o `target`).
+ *
+ * `key` é comparado em minúsculas porque o navegador manda `Z` (maiúsculo)
+ * quando Shift está pressionado — comparar cru faria o Ctrl+Shift+Z nunca
+ * casar.
+ */
+export function acaoDeDesfazer(
+  e: { key: string; ctrlKey: boolean; metaKey: boolean; shiftKey: boolean },
+): 'undo' | 'redo' | null {
+  if (!e.ctrlKey && !e.metaKey) return null
+  const k = e.key.toLowerCase()
+  if (k === 'y') return 'redo'
+  if (k !== 'z') return null
+  return e.shiftKey ? 'redo' : 'undo'
+}

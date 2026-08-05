@@ -1,6 +1,6 @@
 import { activeMedia, resolveGoverning, specificityOf, applyWrittenValue, type Governing } from './cascade.js'
 import { isStepAdjustable, scaleDeclaredValue, VALUE_NOT_ADJUSTABLE_MESSAGE } from './css-value.js'
-import { PASSO_BASE, deltaDaTecla, estaDigitando } from './keyboard.js'
+import { PASSO_BASE, deltaDaTecla, estaDigitando, acaoDeDesfazer } from './keyboard.js'
 import { podeEditarTexto, iniciarEdicao } from './edit-text.js'
 import { montarPainel } from './panel/index.js'
 import { coletarContexto } from './handoff.js'
@@ -188,6 +188,9 @@ export type ServerMsg =
   | { type: 'error'; message: string }
   | { type: 'handoff-ok'; linha: string; arquivo: string; prompt: string }
   | { type: 'diff-ok'; git: boolean; texto: string }
+  | { type: 'undo-ok'; sha: string; descricao: string; podeDesfazer: boolean; podeRefazer: boolean }
+  | { type: 'undo-vazio'; motivo: string }
+  | { type: 'undo-recusado'; motivo: string }
 
 /**
  * Guarda de tipo real na fronteira que recebe dado do WebSocket (mensagem do
@@ -223,6 +226,14 @@ function ehRespostaServidor(v: unknown): v is ServerMsg {
       return typeof m.linha === 'string' && typeof m.arquivo === 'string' && typeof m.prompt === 'string'
     case 'diff-ok':
       return typeof m.git === 'boolean' && typeof m.texto === 'string'
+    case 'undo-ok':
+      return typeof m.sha === 'string'
+        && typeof m.descricao === 'string'
+        && typeof m.podeDesfazer === 'boolean'
+        && typeof m.podeRefazer === 'boolean'
+    case 'undo-vazio':
+    case 'undo-recusado':
+      return typeof m.motivo === 'string'
     default:
       return false
   }
@@ -980,6 +991,18 @@ export function montarOverlay(root: ShadowRoot, enviar: (m: unknown) => void): O
       return
     }
 
+    // Desfazer/refazer. Não exige seleção: desfazer é sobre o ARQUIVO, não
+    // sobre o elemento selecionado. A guarda de `estaDigitando` já rodou na
+    // primeira linha desta função — com o cursor num texto em edição, Ctrl+Z
+    // é o desfazer nativo do campo, e sequestrá-lo destruiria a edição em
+    // andamento em vez de ajudar.
+    const desfazer = acaoDeDesfazer(e)
+    if (desfazer) {
+      e.preventDefault()
+      enviar({ type: desfazer })
+      return
+    }
+
     if (e.key === 'Escape') {
       if (!alvo) return
       e.preventDefault()
@@ -1154,6 +1177,17 @@ export function montarOverlay(root: ShadowRoot, enviar: (m: unknown) => void): O
         ligarCopiarPrompt()
         break
       }
+
+      case 'undo-ok':
+        // Recarrega em vez de tentar reverter o DOM: desfazer pode ter
+        // revertido texto, CSS ou (no M6) a estrutura do HTML. Só recarregar
+        // garante que a tela corresponde ao arquivo.
+        location.reload()
+        return
+      case 'undo-vazio':
+      case 'undo-recusado':
+        definirConteudo(`<div class="aviso">${escaparHtml(msg.motivo)}</div>`)
+        return
     }
   }
 

@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { describe, it, expect } from 'vitest'
-import { PASSO_BASE, fatorDoPasso, deltaDaTecla, estaDigitando } from '../../src/client/keyboard.js'
+import { PASSO_BASE, fatorDoPasso, deltaDaTecla, estaDigitando, acaoDeDesfazer } from '../../src/client/keyboard.js'
 
 describe('fatorDoPasso', () => {
   it('sem modificador: fator 1', () => {
@@ -73,5 +73,37 @@ describe('estaDigitando', () => {
   it('contenteditable="false" explícito: false — o autor desligou de propósito', () => {
     document.body.innerHTML = `<div id="d" contenteditable="false"></div>`
     expect(estaDigitando(document.getElementById('d'))).toBe(false)
+  })
+})
+
+describe('acaoDeDesfazer', () => {
+  const ev = (o: Partial<{ key: string; ctrlKey: boolean; metaKey: boolean; shiftKey: boolean }>) =>
+    ({ key: 'z', ctrlKey: false, metaKey: false, shiftKey: false, ...o })
+
+  it('Ctrl+Z e Cmd+Z desfazem', () => {
+    expect(acaoDeDesfazer(ev({ ctrlKey: true }))).toBe('undo')
+    expect(acaoDeDesfazer(ev({ metaKey: true }))).toBe('undo')
+  })
+
+  it('Ctrl+Shift+Z, Cmd+Shift+Z e Ctrl+Y refazem', () => {
+    expect(acaoDeDesfazer(ev({ ctrlKey: true, shiftKey: true }))).toBe('redo')
+    expect(acaoDeDesfazer(ev({ metaKey: true, shiftKey: true }))).toBe('redo')
+    expect(acaoDeDesfazer(ev({ key: 'y', ctrlKey: true }))).toBe('redo')
+  })
+
+  it('Z maiúsculo conta igual — o navegador manda "Z" quando Shift está pressionado', () => {
+    expect(acaoDeDesfazer(ev({ key: 'Z', ctrlKey: true, shiftKey: true }))).toBe('redo')
+    expect(acaoDeDesfazer(ev({ key: 'Y', ctrlKey: true }))).toBe('redo')
+  })
+
+  it('sem modificador não é desfazer — digitar "z" numa página não pode desfazer nada', () => {
+    expect(acaoDeDesfazer(ev({}))).toBeNull()
+    expect(acaoDeDesfazer(ev({ shiftKey: true }))).toBeNull()
+  })
+
+  it('outras teclas com Ctrl não são desfazer', () => {
+    expect(acaoDeDesfazer(ev({ key: 'a', ctrlKey: true }))).toBeNull()
+    expect(acaoDeDesfazer(ev({ key: 's', ctrlKey: true }))).toBeNull()
+    expect(acaoDeDesfazer(ev({ key: 'ArrowUp', ctrlKey: true }))).toBeNull()
   })
 })
