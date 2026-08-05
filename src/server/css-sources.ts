@@ -1,4 +1,4 @@
-import { existsSync, statSync } from 'node:fs'
+import { existsSync, realpathSync, statSync } from 'node:fs'
 import { dirname, resolve, sep } from 'node:path'
 import * as CSSselect from 'css-select'
 
@@ -58,6 +58,18 @@ export function descobrirFontes(doc: unknown, _html: string, arquivoHtml: string
   })
 
   const pastaHtml = dirname(arquivoHtml)
+  // Caminho REAL da pasta do HTML — necessário porque a própria pasta pode
+  // estar atrás de um symlink (ex.: /tmp no macOS é /private/tmp). Se a
+  // pasta some entre a leitura do HTML e esta chamada, cai no lexical mesmo
+  // (não há por que estourar por causa disso: as folhas ainda são checadas
+  // uma a uma logo abaixo).
+  let pastaHtmlReal: string
+  try {
+    pastaHtmlReal = realpathSync(pastaHtml)
+  } catch {
+    pastaHtmlReal = pastaHtml
+  }
+
   const fontes: FonteDescoberta[] = []
   const ignoradas: FolhaIgnorada[] = []
 
@@ -88,9 +100,16 @@ export function descobrirFontes(doc: unknown, _html: string, arquivoHtml: string
       continue
     }
 
-    const alvo = resolve(pastaHtml, href)
-    const contido = alvo === pastaHtml || alvo.startsWith(pastaHtml + sep)
-    if (!contido) {
+    // Cache-busting (`?v=2`) e fragmento (`#x`) não fazem parte do caminho
+    // no disco — sem isso, `base.css?v=2` nunca bateria com `base.css`.
+    const hrefSemQueryOuFragmento = href.replace(/[?#].*$/, '')
+    const alvo = resolve(pastaHtml, hrefSemQueryOuFragmento)
+
+    // 1) Contenção LEXICAL primeiro — pega travessia (`..`) mesmo quando o
+    // arquivo nem existe, sem precisar seguir link nenhum. `+ sep` evita que
+    // "/projeto-outro" passe como se estivesse dentro de "/projeto".
+    const contidoLexical = alvo === pastaHtml || alvo.startsWith(pastaHtml + sep)
+    if (!contidoLexical) {
       ignoradas.push({ href, motivo: 'fora-da-pasta' })
       continue
     }
@@ -100,11 +119,36 @@ export function descobrirFontes(doc: unknown, _html: string, arquivoHtml: string
       continue
     }
 
+    // 2) Contenção REAL — `resolve()` é só lexical, então um symlink DENTRO
+    // da pasta apontando pra fora passaria na checagem acima. `realpathSync`
+    // segue os links de verdade; se estourar (link quebrado, permissão),
+    // trata como arquivo inexistente em vez de derrubar a descoberta.
+    let alvoReal: string
+    try {
+      alvoReal = realpathSync(alvo)
+    } catch {
+      ignoradas.push({ href, motivo: 'inexistente' })
+      continue
+    }
+
+    const contidoReal = alvoReal === pastaHtmlReal || alvoReal.startsWith(pastaHtmlReal + sep)
+    if (!contidoReal) {
+      ignoradas.push({ href, motivo: 'fora-da-pasta' })
+      continue
+    }
+
+    const info = statSync(alvoReal)
+    if (!info.isFile()) {
+      // Diretório (ex.: href="assets/") não é uma folha de CSS.
+      ignoradas.push({ href, motivo: 'inexistente' })
+      continue
+    }
+
     fontes.push({
       tipo: 'arquivo',
       arquivo: alvo,
       base: 0,
-      fim: statSync(alvo).size,
+      fim: info.size,
       ordem: fontes.length,
     })
   }

@@ -1,6 +1,6 @@
 // test/server/css-sources.test.ts
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
-import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync, mkdirSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import * as parse5 from 'parse5'
@@ -117,6 +117,131 @@ describe('descobrirFontes', () => {
 
     expect(fontes).toHaveLength(0)
     expect(ignoradas).toEqual([{ href: '../app-outro/x.css', motivo: 'fora-da-pasta' }])
+  })
+
+  it('CRITICAL: symlink DENTRO da pasta apontando para fora é recusado (não basta checar o caminho lexical)', () => {
+    // projeto/inocente.css -> segredos/privado.css, sendo "segredos" uma
+    // pasta IRMÃ de "projeto" (fora da árvore do HTML). `resolve()` sozinho
+    // não enxerga o link — só `realpathSync` revela que o alvo de verdade
+    // mora fora da pasta permitida.
+    const projeto = join(dir, 'projeto')
+    const segredos = join(dir, 'segredos')
+    mkdirSync(projeto, { recursive: true })
+    mkdirSync(segredos, { recursive: true })
+    writeFileSync(join(segredos, 'privado.css'), '.secreto{}', 'utf8')
+    symlinkSync(join(segredos, 'privado.css'), join(projeto, 'inocente.css'))
+
+    const arquivoHtml = join(projeto, 'index.html')
+    const html = '<html><head><link rel="stylesheet" href="inocente.css"></head><body></body></html>'
+    writeFileSync(arquivoHtml, html, 'utf8')
+
+    const doc = parse5.parse(html, { treeAdapter: h2, sourceCodeLocationInfo: true })
+    const { fontes, ignoradas } = descobrirFontes(doc, html, arquivoHtml)
+
+    expect(fontes).toHaveLength(0)
+    expect(ignoradas).toEqual([{ href: 'inocente.css', motivo: 'fora-da-pasta' }])
+  })
+
+  it('symlink que aponta para DENTRO da própria pasta continua sendo aceito', () => {
+    const projeto = join(dir, 'projeto2')
+    mkdirSync(projeto, { recursive: true })
+    writeFileSync(join(projeto, 'real.css'), '.i{}', 'utf8')
+    symlinkSync(join(projeto, 'real.css'), join(projeto, 'atalho.css'))
+
+    const arquivoHtml = join(projeto, 'index.html')
+    const html = '<html><head><link rel="stylesheet" href="atalho.css"></head><body></body></html>'
+    writeFileSync(arquivoHtml, html, 'utf8')
+
+    const doc = parse5.parse(html, { treeAdapter: h2, sourceCodeLocationInfo: true })
+    const { fontes, ignoradas } = descobrirFontes(doc, html, arquivoHtml)
+
+    expect(ignoradas).toHaveLength(0)
+    expect(fontes).toHaveLength(1)
+    expect(fontes[0]?.arquivo).toBe(join(projeto, 'atalho.css'))
+  })
+
+  it('IMPORTANT: query string e fragmento não impedem achar o arquivo real', () => {
+    const html = `<html><head>
+<link rel="stylesheet" href="base.css?v=2">
+<link rel="stylesheet" href="base.css#x">
+</head><body></body></html>`
+    const { fontes, ignoradas } = descobrir(html, { 'base.css': '.j{}' })
+
+    expect(ignoradas).toHaveLength(0)
+    expect(fontes).toHaveLength(2)
+    expect(fontes[0]?.arquivo).toBe(join(dir, 'base.css'))
+    expect(fontes[1]?.arquivo).toBe(join(dir, 'base.css'))
+  })
+
+  it('IMPORTANT: diretório existente não vira arquivo — cai em inexistente', () => {
+    const html = '<html><head><link rel="stylesheet" href="assets/"></head><body></body></html>'
+    mkdirSync(join(dir, 'assets'), { recursive: true })
+    writeFileSync(join(dir, 'index.html'), html, 'utf8')
+
+    const doc = parse5.parse(html, { treeAdapter: h2, sourceCodeLocationInfo: true })
+    const { fontes, ignoradas } = descobrirFontes(doc, html, join(dir, 'index.html'))
+
+    expect(fontes).toHaveLength(0)
+    expect(ignoradas).toEqual([{ href: 'assets/', motivo: 'inexistente' }])
+  })
+
+  it('href absoluto (/etc/passwd) é recusado', () => {
+    const html = '<html><head><link rel="stylesheet" href="/etc/passwd"></head><body></body></html>'
+    const { fontes, ignoradas } = descobrir(html)
+
+    expect(fontes).toHaveLength(0)
+    expect(ignoradas).toEqual([{ href: '/etc/passwd', motivo: 'fora-da-pasta' }])
+  })
+
+  it('esquema em maiúsculas (HTTPS://) também é tratado como remoto', () => {
+    const html = '<html><head><link rel="stylesheet" href="HTTPS://cdn.exemplo.com/x.css"></head><body></body></html>'
+    const { fontes, ignoradas } = descobrir(html)
+
+    expect(fontes).toHaveLength(0)
+    expect(ignoradas).toEqual([{ href: 'HTTPS://cdn.exemplo.com/x.css', motivo: 'remota' }])
+  })
+
+  it('<link rel="stylesheet"> sem href é pulado sem virar aviso', () => {
+    const html = '<html><head><link rel="stylesheet"><style>.k{}</style></head><body></body></html>'
+    const { fontes, ignoradas } = descobrir(html)
+
+    expect(fontes).toHaveLength(1)
+    expect(fontes[0]?.tipo).toBe('inline')
+    expect(ignoradas).toHaveLength(0)
+  })
+
+  it('plural: DOIS <style> no mesmo documento viram duas fontes inline, na ordem', () => {
+    const html = `<html><head>
+<style>.l1 { color: red }</style>
+<style>.l2 { color: green }</style>
+</head><body></body></html>`
+    const { fontes, ignoradas } = descobrir(html)
+
+    expect(fontes).toHaveLength(2)
+    expect(fontes.every(f => f.tipo === 'inline')).toBe(true)
+    expect(fontes.every(f => f.arquivo === join(dir, 'index.html'))).toBe(true)
+    expect(fontes.map(f => f.ordem)).toEqual([0, 1])
+    expect(html.slice(fontes[0]!.base, fontes[0]!.fim)).toBe('.l1 { color: red }')
+    expect(html.slice(fontes[1]!.base, fontes[1]!.fim)).toBe('.l2 { color: green }')
+    expect(ignoradas).toHaveLength(0)
+  })
+
+  it('um documento com os TRÊS motivos de ignoradas ao mesmo tempo', () => {
+    const html = `<html><head>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2">
+<link rel="stylesheet" href="../fora.css">
+<link rel="stylesheet" href="sumiu.css">
+<style>.m{}</style>
+</head><body></body></html>`
+    const { fontes, ignoradas } = descobrir(html)
+
+    expect(fontes).toHaveLength(1)
+    expect(fontes[0]?.tipo).toBe('inline')
+    expect(ignoradas).toEqual([
+      { href: 'https://fonts.googleapis.com/css2', motivo: 'remota' },
+      { href: '../fora.css', motivo: 'fora-da-pasta' },
+      { href: 'sumiu.css', motivo: 'inexistente' },
+    ])
   })
 
   it('folha local que não existe: avisa e segue, as outras continuam valendo', () => {
