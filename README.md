@@ -47,6 +47,12 @@ A barra fica fixa na lateral, fora do fluxo da página, e mostra os controles qu
 
 **Setas ↑ e ↓.** Com um elemento selecionado, as setas aumentam e diminuem o valor. `Shift` dá passo grande (10×), `Alt` dá passo fino (1/10). Quando as duas vêm juntas, `Alt` vence.
 
+**`Ctrl+Z` desfaz, `Ctrl+Shift+Z` refaz.** Cada gravação vira um passo; aperte cinco vezes e volte cinco edições. A barra diz o que foi desfeito. Funciona **com ou sem git** — é a rede de segurança que permite experimentar sem medo.
+
+Uma recusa proposital: se outro programa (um agente de IA, seu editor) mexeu no arquivo depois daquela edição, o desfazer **para e avisa** em vez de gravar. Voltar ali sobrescreveria o trabalho de quem mexeu. Você perde um desfazer, não perde trabalho — e se desfizer a alteração externa, o `Ctrl+Z` volta a funcionar sozinho.
+
+Dentro de um campo de texto (a edição direta na página, ou o campo do "Pedir pra IA"), `Ctrl+Z` é o desfazer normal do navegador. A ferramenta não sequestra a tecla ali.
+
 **Duplo-clique para editar texto.** Duplo-clique num elemento de texto entra em edição direta na página. Se o elemento contiver outros elementos dentro, a edição é recusada com a explicação — trocar o texto ali apagaria a estrutura interna.
 
 **Os grupos.** Os controles vêm em quatro blocos colapsáveis: **Cor** (texto, fundo, borda — já oferecendo as variáveis CSS do próprio projeto como opção), **Tipografia**, **Espaçamento** e **Pedir pra IA**. Um deles abre sozinho conforme o que você clicou: texto abre Tipografia, container abre Espaçamento.
