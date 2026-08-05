@@ -1,36 +1,9 @@
 import MagicString from 'magic-string'
-import type { Container, Declaration, Node, Rule } from 'postcss'
+import type { Container, Declaration, Rule } from 'postcss'
 import { abs, fonteDaRegra, type DocContext, type FonteCss } from './load.js'
-import { indentOf } from './css-offsets.js'
+import { declValueRange, indentOf, isOneLine, needsSemicolon, textOf } from './css-offsets.js'
 import { detectConvention, findMedia } from './convention.js'
 import { elementoPorZkId } from './zkid.js'
-
-/**
- * Texto absoluto do nó dentro do ARQUIVO da fonte (não do trecho de CSS
- * recortado) — equivalente a `textOf` de `css-offsets.ts`, mas por FONTE em
- * vez de pelo campo de compatibilidade `ctx.css`, que só descreve uma delas.
- */
-function textoDoNo(fonte: FonteCss, node: Node): string {
-  return fonte.textoDoArquivo.slice(
-    abs(fonte, node.source!.start!.offset),
-    abs(fonte, node.source!.end!.offset),
-  )
-}
-
-function umaLinhaSo(fonte: FonteCss, rule: Rule): boolean {
-  return !textoDoNo(fonte, rule).includes('\n')
-}
-
-/** Intervalo [início, fim) do VALOR da declaração, em offset absoluto do ARQUIVO da fonte. */
-function faixaDoValor(fonte: FonteCss, decl: Declaration): [number, number] {
-  const start = abs(fonte, decl.source!.start!.offset) + decl.prop.length + (decl.raws.between ?? ': ').length
-  return [start, start + decl.value.length]
-}
-
-/** true quando a declaração não termina em ';' — precisa de um antes de acrescentar outra. */
-function precisaPontoEVirgula(fonte: FonteCss, decl: Declaration): boolean {
-  return !textoDoNo(fonte, decl).trimEnd().endsWith(';')
-}
 
 /**
  * A fonte a que um container (raiz, `@media` ou regra) pertence — mesma
@@ -114,7 +87,7 @@ export class Editor {
     // primeira edita o valor que já perde, e a tela não muda.
     const decl = decls.at(-1)
     if (!decl) throw new Error(`declaração ${prop} não existe em ${rule.selector}`)
-    const [start, end] = faixaDoValor(fonte, decl)
+    const [start, end] = declValueRange(fonte, decl)
     this.msFor(fonte).overwrite(start, end, value)
     this.edits++
   }
@@ -127,20 +100,20 @@ export class Editor {
 
     if (decls.length === 0) {
       // regra vazia: insere logo depois da chave de abertura
-      const at = abs(fonte, rule.source!.start!.offset) + textoDoNo(fonte, rule).indexOf('{') + 1
+      const at = abs(fonte, rule.source!.start!.offset) + textOf(fonte, rule).indexOf('{') + 1
       ms.appendLeft(at, ` ${prop}: ${value};`)
       this.edits++
       return
     }
 
     const last = decls.at(-1)!
-    const semi = precisaPontoEVirgula(fonte, last) ? ';' : ''
+    const semi = needsSemicolon(fonte, last) ? ';' : ''
     // end.offset é EXCLUSIVO, então já é o ponto "logo depois" da declaração
     const at = abs(fonte, last.source!.end!.offset)
 
     ms.appendLeft(
       at,
-      umaLinhaSo(fonte, rule)
+      isOneLine(fonte, rule)
         ? `${semi} ${prop}: ${value};`
         : `${semi}\n${indentOf(last)}${prop}: ${value};`,
     )

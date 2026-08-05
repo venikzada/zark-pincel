@@ -146,6 +146,34 @@ describe('writeAllAtomic — todos ou nenhum', () => {
     expect(readFileSync(html, 'utf8')).toBe(htmlAntes)
   })
 
+  it('sha divergente no TERCEIRO arquivo (de três): os dois primeiros continuam intactos', () => {
+    // Todos os testes acima usam dois arquivos — "mais de um" hoje sempre
+    // significou exatamente dois. Este prova que a garantia é "todos",
+    // não "os dois primeiros": um terceiro arquivo (nem HTML nem a folha
+    // já usada nos outros testes) com sha divergente também barra a
+    // gravação dos outros dois, que já tinham passado na conferência.
+    const { html, css } = projeto()
+    const ctx = load(html)
+    const outraCss = join(dir, 'outra.css')
+    writeFileSync(outraCss, '.x { color: red; }\n', 'utf8')
+
+    const cssAntes = readFileSync(css, 'utf8')
+    const htmlAntes = readFileSync(html, 'utf8')
+    const outraAntes = readFileSync(outraCss, 'utf8')
+
+    expect(() => writeAllAtomic([
+      { arquivo: css, conteudo: '.card { padding: 16px; }\n', shaEsperado: ctx.fontes[0]!.sha },
+      { arquivo: html, conteudo: ctx.html.replace('20px', '30px'), shaEsperado: ctx.fontes[1]!.sha },
+      { arquivo: outraCss, conteudo: '.x { color: blue; }\n', shaEsperado: 'sha-que-nao-bate' },
+    ])).toThrow(ShaConflictError)
+
+    // os dois primeiros já tinham passado na conferência de sha — mesmo
+    // assim, nenhum dos três pode ter sido tocado.
+    expect(readFileSync(css, 'utf8')).toBe(cssAntes)
+    expect(readFileSync(html, 'utf8')).toBe(htmlAntes)
+    expect(readFileSync(outraCss, 'utf8')).toBe(outraAntes)
+  })
+
   it('CSS inválido em UMA das folhas impede a gravação das DUAS', () => {
     const { html, css } = projeto()
     const ctx = load(html)
