@@ -266,6 +266,8 @@ export interface FonteCss {
   arquivo: string
   css: string
   base: number
+  /** fim em unidades de String (= base + css.length), NUNCA o tamanho em bytes do `stat` */
+  fim: number
   ordem: number
   root: Root          // postcss.parse(css)
   /** sha do ARQUIVO inteiro onde esta fonte vive (não do trecho de CSS). */
@@ -291,7 +293,9 @@ export function fonteDaRegra(ctx: DocContext, rule: Rule): FonteCss | null
 
 **Compatibilidade durante a transição — leia antes de começar.**
 
-`ctx.css`, `ctx.root` e `ctx.cssStart` **continuam existindo** nesta task, como campos derivados da ÚLTIMA fonte inline (ou da última fonte, se não houver inline). São marcados `@deprecated` no JSDoc e removidos na Task 5, quando o último consumidor tiver migrado.
+`ctx.css`, `ctx.root` e `ctx.cssStart` **continuam existindo** nesta task, como campos derivados da PRIMEIRA fonte inline. Sem nenhuma fonte inline o documento é recusado (a compat só pode descrever o HTML). São marcados `@deprecated` no JSDoc e removidos na Task 5, quando o último consumidor tiver migrado.
+
+> Correção da review final (o plano dizia "ÚLTIMA fonte inline"): a compat tem que ser a **PRIMEIRA**, porque é o que `CSSselect.selectOne('style', doc)` devolvia antes desta task, e o contrato desta parte 1 é INÉRCIA — nenhum comportamento muda. Com a última, um documento com dois `<style>`, ou com um `<style>` dentro de um `<svg>` inline exportado do Figma, passaria a ser editado numa folha diferente da de antes. Escolher a folha "certa pela cascata" é mudança deliberada e pertence à parte 2, junto com o tratamento de cascata de verdade.
 
 Isso não é frouxidão: é o que faz **cada task deste plano terminar com a suíte verde**. A alternativa — quebrar tudo na Task 2 e reconciliar ao longo de três tasks — deixa três revisões sem rede, num refactor que mexe no motor que grava nos arquivos reais do usuário. Um plano que exige "está vermelho, mas é esperado" perde exatamente o sinal que faria a gente notar uma regressão de verdade.
 

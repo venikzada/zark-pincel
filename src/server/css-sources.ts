@@ -26,9 +26,26 @@ export interface FonteDescoberta {
    * destruindo a organização do projeto do usuário numa edição de cor.
    */
   arquivo: string
+  /**
+   * O `href` como estava escrito no documento — só para folha externa, e só
+   * para relatar ao usuário (é o que ele reconhece no HTML dele). Nunca usado
+   * para abrir arquivo: quem abre usa `arquivo`, que já é o caminho real.
+   */
+  href?: string
   /** Offset onde o CSS começa DENTRO desse arquivo. Sempre 0 para folha externa. */
   base: number
-  /** Fim do CSS dentro do arquivo. Para folha externa, o tamanho do arquivo. */
+  /**
+   * Fim do CSS dentro do arquivo, em unidades de `String` (UTF-16) — é assim
+   * que `load.ts` fatia o texto.
+   *
+   * Para folha INLINE vem de `sourceCodeLocation`, então é exato.
+   *
+   * Para folha EXTERNA aqui só dá pra saber o tamanho em BYTES (`stat`), que
+   * num arquivo acentuado é MAIOR que o número de unidades UTF-16 — por isso
+   * este valor é apenas um TETO. Quem lê o arquivo (`construirFontes`, em
+   * `load.ts`) recalcula o fim real como `texto.length` depois da leitura, e
+   * é esse número que descreve o conteúdo.
+   */
   fim: number
   /** Posição no documento — decide quem vence empate de especificidade. */
   ordem: number
@@ -36,7 +53,13 @@ export interface FonteDescoberta {
 
 export interface FolhaIgnorada {
   href: string
-  motivo: 'remota' | 'fora-da-pasta' | 'inexistente'
+  /**
+   * `ilegivel` é decidido depois, na LEITURA (`load.ts`): arquivo existe e
+   * está dentro da pasta, mas não abriu (permissão, sumiu na corrida) ou não
+   * é CSS válido (truncado, binário, `.less`). Não nasce aqui — a descoberta
+   * não lê conteúdo.
+   */
+  motivo: 'remota' | 'fora-da-pasta' | 'inexistente' | 'ilegivel'
 }
 
 export interface Descoberta {
@@ -139,23 +162,29 @@ export function descobrirFontes(doc: unknown, _html: string, arquivoHtml: string
     // da pasta apontando pra fora passaria na checagem acima. `realpathSync`
     // segue os links de verdade; se estourar (link quebrado, permissão),
     // trata como arquivo inexistente em vez de derrubar a descoberta.
+    // O `statSync` fica no MESMO `try`: entre o `existsSync` acima e ele o
+    // arquivo pode sumir (um agente de IA reescrevendo a pasta em paralelo é
+    // o caso de uso declarado da ferramenta), e um ENOENT aqui derrubaria a
+    // descoberta inteira — logo, o documento inteiro — por causa de UMA folha.
     let alvoReal: string
+    let tamanho: number
     try {
       alvoReal = realpathSync(alvo)
+
+      const contidoReal = alvoReal === pastaHtmlReal || alvoReal.startsWith(pastaHtmlReal + sep)
+      if (!contidoReal) {
+        ignoradas.push({ href, motivo: 'fora-da-pasta' })
+        continue
+      }
+
+      const info = statSync(alvoReal)
+      if (!info.isFile()) {
+        // Diretório (ex.: href="assets/") não é uma folha de CSS.
+        ignoradas.push({ href, motivo: 'inexistente' })
+        continue
+      }
+      tamanho = info.size
     } catch {
-      ignoradas.push({ href, motivo: 'inexistente' })
-      continue
-    }
-
-    const contidoReal = alvoReal === pastaHtmlReal || alvoReal.startsWith(pastaHtmlReal + sep)
-    if (!contidoReal) {
-      ignoradas.push({ href, motivo: 'fora-da-pasta' })
-      continue
-    }
-
-    const info = statSync(alvoReal)
-    if (!info.isFile()) {
-      // Diretório (ex.: href="assets/") não é uma folha de CSS.
       ignoradas.push({ href, motivo: 'inexistente' })
       continue
     }
@@ -163,8 +192,9 @@ export function descobrirFontes(doc: unknown, _html: string, arquivoHtml: string
     fontes.push({
       tipo: 'arquivo',
       arquivo: alvoReal,
+      href,
       base: 0,
-      fim: info.size,
+      fim: tamanho,
       ordem: fontes.length,
     })
   }

@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { fileURLToPath } from 'node:url'
-import { mkdtempSync, writeFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, writeFileSync, rmSync, chmodSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Rule } from 'postcss'
@@ -169,17 +169,96 @@ describe('N fontes de CSS', () => {
     }
   })
 
-  it('DUAS fontes inline: a compat aponta para a ÚLTIMA, não a primeira', () => {
+  // Esta asserção foi INVERTIDA na review final, por decisão do coordenador:
+  // ela travava "a ÚLTIMA", que é mudança de comportamento. Até esta branch a
+  // compat era `CSSselect.selectOne('style', doc)` — o PRIMEIRO `<style>` do
+  // documento — e o contrato desta parte 1 é inércia. Escolher a folha que
+  // vence a cascata é da parte 2.
+  it('DUAS fontes inline: a compat aponta para a PRIMEIRA (inércia — era o que selectOne devolvia)', () => {
     const html = '<html><head><style>.a { color: red }</style><style>.b { color: blue }</style></head><body></body></html>'
     const ctx = index(html)
 
     expect(ctx.fontes).toHaveLength(2)
     expect(ctx.fontes[0]?.css).toBe('.a { color: red }')
     expect(ctx.fontes[1]?.css).toBe('.b { color: blue }')
-    // a compat é a ÚLTIMA fonte inline — a que vence a cascata
-    expect(ctx.css).toBe('.b { color: blue }')
-    expect(ctx.root).toBe(ctx.fontes[1]?.root)
-    expect(ctx.cssStart).toBe(ctx.fontes[1]?.base)
+    // a compat é a PRIMEIRA fonte inline
+    expect(ctx.css).toBe('.a { color: red }')
+    expect(ctx.root).toBe(ctx.fontes[0]?.root)
+    expect(ctx.cssStart).toBe(ctx.fontes[0]?.base)
+  })
+
+  it('<style> no <head> + <style> dentro de um <svg> inline: a compat é o do <head>, nunca o do <svg>', () => {
+    // O caso perigoso: SVG exportado do Figma/Illustrator quase sempre traz
+    // um <style> dentro. Se a compat fosse a última fonte inline, mudar a cor
+    // de um h1 passaria a operar dentro do <svg>: as regras do <head> ficam
+    // invisíveis e a regra nova nasce dentro do gráfico.
+    const html = [
+      '<html><head><style>h1 { color: red }</style></head>',
+      '<body><svg><style>.s { fill: lime }</style><path d="M0 0"/></svg></body></html>',
+    ].join('')
+    const ctx = index(html)
+
+    expect(ctx.fontes).toHaveLength(2)
+    expect(ctx.fontes[0]?.css).toBe('h1 { color: red }')
+    expect(ctx.fontes[1]?.css).toBe('.s { fill: lime }')
+    expect(ctx.css).toBe('h1 { color: red }')
+    expect(ctx.root).toBe(ctx.fontes[0]?.root)
+    expect(ctx.cssStart).toBe(ctx.fontes[0]?.base)
+  })
+
+  it('e se tiver TRÊS <style>? todas viram fonte, na ordem do documento — só a compat é que aponta pra primeira', () => {
+    const html = [
+      '<html><head><style>.a { color: red }</style><style>.b { color: blue }</style></head>',
+      '<body><style>.c { color: green }</style></body></html>',
+    ].join('')
+    const ctx = index(html)
+
+    expect(ctx.fontes.map(f => f.css)).toEqual([
+      '.a { color: red }',
+      '.b { color: blue }',
+      '.c { color: green }',
+    ])
+    // cada fonte recortada bate com a fatia do HTML de onde saiu
+    for (const f of ctx.fontes) {
+      expect(html.slice(f.base, f.base + f.css.length)).toBe(f.css)
+    }
+    expect(ctx.css).toBe('.a { color: red }')
+  })
+
+  it('.css com acentos: o css da fonte é o conteúdo INTEIRO do arquivo, sem truncar nem sobrar', () => {
+    // `fim` vinha de `stat` — BYTES. "configuração" tem 2 acentos, então em
+    // UTF-8 o arquivo tem mais bytes do que unidades de String; fatiar por
+    // bytes cortaria o fim do CSS. Aqui o corte se dá pelo texto lido.
+    const dir = mkdtempSync(join(tmpdir(), 'load-acento-'))
+    try {
+      const conteudo = '/* configuração de espaçamento é isso */ .a { color: red }'
+      writeFileSync(join(dir, 'tokens.css'), conteudo, 'utf8')
+      const arquivoHtml = join(dir, 'index.html')
+      writeFileSync(arquivoHtml, `<html><head>
+<link rel="stylesheet" href="tokens.css">
+<style>.b { color: blue }</style>
+</head><body></body></html>`, 'utf8')
+
+      const ctx = load(arquivoHtml)
+      const externa = ctx.fontes[0]!
+
+      expect(externa.tipo).toBe('arquivo')
+      expect(externa.css).toBe(conteudo)
+      expect(externa.css).toBe(externa.textoDoArquivo)
+      // o `fim` é o fim em unidades de String, não o tamanho em BYTES: com
+      // acento os dois números DIVERGEM, e é essa divergência que a parte 2
+      // herdaria como limite de escrita errado
+      expect(externa.fim).toBe(conteudo.length)
+      expect(Buffer.byteLength(conteudo, 'utf8')).toBeGreaterThan(conteudo.length)
+      // e a regra do FIM do arquivo continua existindo depois do parse
+      const seletores: string[] = []
+      externa.root.walkRules(r => {
+        seletores.push(r.selector)
+      })
+      expect(seletores).toEqual(['.a'])
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 
   it('regressão: um <style> só, com .css externo junto — a compat continua apontando pro <style>', () => {
@@ -199,6 +278,89 @@ describe('N fontes de CSS', () => {
       expect(ctx.css).toBe(ctx.fontes[1]?.css)
       expect(ctx.cssStart).toBe(ctx.fontes[1]?.base)
     } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('folha externa ruim NÃO derruba o documento', () => {
+  /** Cria uma pasta temporária com o HTML e devolve o caminho dele. */
+  const montar = (prefixo: string, html: string, arquivos: Record<string, string>) => {
+    const dir = mkdtempSync(join(tmpdir(), prefixo))
+    for (const [nome, conteudo] of Object.entries(arquivos)) {
+      writeFileSync(join(dir, nome), conteudo, 'utf8')
+    }
+    const arquivoHtml = join(dir, 'index.html')
+    writeFileSync(arquivoHtml, html, 'utf8')
+    return { dir, arquivoHtml }
+  }
+
+  it('.css TRUNCADO: o documento abre, e a folha ruim vira ignorada com motivo ilegivel', () => {
+    // Antes desta correção o CssSyntaxError subia de `postcss.parse` e o
+    // documento inteiro não abria — enquanto na main, que nem lia o .css,
+    // ele abria normalmente.
+    const { dir, arquivoHtml } = montar('load-truncado-', `<html><head>
+<link rel="stylesheet" href="quebrado.css">
+<style>.a { color: red }</style>
+</head><body></body></html>`, { 'quebrado.css': '.b{ padding: 1' })
+    try {
+      const ctx = load(arquivoHtml)
+
+      expect(ctx.fontes).toHaveLength(1)
+      expect(ctx.fontes[0]?.tipo).toBe('inline')
+      expect(ctx.css).toBe('.a { color: red }')
+      expect(ctx.ignoradas).toEqual([{ href: 'quebrado.css', motivo: 'ilegivel' }])
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('e se tiver MAIS DE UMA folha ruim junto de uma boa? as ruins são ignoradas, a boa carrega', () => {
+    const { dir, arquivoHtml } = montar('load-varias-ruins-', `<html><head>
+<link rel="stylesheet" href="quebrado.css">
+<link rel="stylesheet" href="boa.css">
+<link rel="stylesheet" href="binario.css">
+<style>.a { color: red }</style>
+</head><body></body></html>`, {
+      'quebrado.css': '.b{ padding: 1',
+      'boa.css': '.c { margin: 0 }',
+      // HTML no lugar de CSS (erro clássico de href trocado)
+      'binario.css': '<!doctype html><html><body>não sou css</body></html>',
+    })
+    try {
+      const ctx = load(arquivoHtml)
+
+      expect(ctx.fontes.map(f => f.css)).toEqual(['.c { margin: 0 }', '.a { color: red }'])
+      expect(ctx.ignoradas).toEqual([
+        { href: 'quebrado.css', motivo: 'ilegivel' },
+        { href: 'binario.css', motivo: 'ilegivel' },
+      ])
+      // a compat continua sendo o <style>, não a folha externa que sobrou
+      expect(ctx.css).toBe('.a { color: red }')
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  const comoRoot = typeof process.getuid === 'function' && process.getuid() === 0
+  const talvez = comoRoot ? it.skip : it
+  // Rodando como root a permissão não se aplica (root lê arquivo 000), então
+  // o teste não teria como falhar — melhor pular do que fingir que passou.
+  talvez('.css SEM PERMISSÃO de leitura: o documento abre mesmo assim', () => {
+    const { dir, arquivoHtml } = montar('load-sem-permissao-', `<html><head>
+<link rel="stylesheet" href="fechado.css">
+<style>.a { color: red }</style>
+</head><body></body></html>`, { 'fechado.css': '.b { color: blue }' })
+    try {
+      chmodSync(join(dir, 'fechado.css'), 0o000)
+
+      const ctx = load(arquivoHtml)
+
+      expect(ctx.fontes).toHaveLength(1)
+      expect(ctx.css).toBe('.a { color: red }')
+      expect(ctx.ignoradas).toEqual([{ href: 'fechado.css', motivo: 'ilegivel' }])
+    } finally {
+      chmodSync(join(dir, 'fechado.css'), 0o600)
       rmSync(dir, { recursive: true, force: true })
     }
   })

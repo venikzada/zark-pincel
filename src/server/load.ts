@@ -13,6 +13,14 @@ export interface FonteCss {
   arquivo: string
   css: string
   base: number
+  /**
+   * Fim do CSS dentro do arquivo, em unidades de `String` — sempre
+   * `base + css.length`, e é isso que ele promete. Para folha externa NÃO é o
+   * tamanho em bytes que veio do `stat`: num `.css` acentuado os dois números
+   * são diferentes, e quem for usar isto como limite de escrita precisa do
+   * que casa com `slice`.
+   */
+  fim: number
   ordem: number
   root: Root
   /** sha do ARQUIVO inteiro onde esta fonte vive (não do trecho de CSS). */
@@ -28,7 +36,9 @@ export interface DocContext {
   fontes: FonteCss[]
   ignoradas: FolhaIgnorada[]
   /**
-   * @deprecated Derivado da ÚLTIMA fonte inline (bloco `<style>`). Exige
+   * @deprecated Derivado da PRIMEIRA fonte inline (bloco `<style>`) — o
+   * mesmo bloco que `CSSselect.selectOne('style', doc)` devolvia antes de
+   * `ctx.fontes` existir, byte a byte. Exige
    * que exista pelo menos uma — sem `<style>` no documento, `load()`/`index()`
    * lançam antes de este campo existir, mesmo que haja folhas `.css`
    * externas válidas em `fontes`. Existe só para a transição — os
@@ -54,6 +64,7 @@ const mapaMotivo: Record<FolhaIgnorada['motivo'], string> = {
   remota: 'remota: não é um arquivo seu',
   'fora-da-pasta': 'fora da pasta do HTML',
   inexistente: 'arquivo não encontrado',
+  ilegivel: 'não deu para ler ou não é CSS válido',
 }
 
 /**
@@ -111,18 +122,54 @@ function fontesInline(doc: unknown): FonteDescoberta[] {
   return fontes
 }
 
-/** Lê cada fonte descoberta e monta seu `FonteCss` (css recortado + root parseado). */
-function construirFontes(descobertas: FonteDescoberta[], html: string, shaHtml: string): FonteCss[] {
+/**
+ * Lê cada fonte descoberta e monta seu `FonteCss` (css recortado + root
+ * parseado).
+ *
+ * Folha EXTERNA é lida e parseada dentro de um `try` PRÓPRIO, por folha: um
+ * `.css` sem permissão, truncado, binário, ou que sumiu entre a descoberta e a
+ * leitura vira `ignorada` com motivo `'ilegivel'` e o documento abre com as
+ * outras folhas. É a regra da spec §5.2 ("uma folha faltando não deve impedir
+ * de editar as outras") aplicada também à leitura, não só à descoberta — e é o
+ * que impede que um `.css` momentaneamente truncado por outro agente derrube
+ * `load()` e, com ele, o documento inteiro.
+ *
+ * Fonte INLINE fica de fora desse `try` DE PROPÓSITO: `<style>` com bloco não
+ * fechado sempre lançou (era o único CSS que existia), e continuar lançando é
+ * o comportamento idêntico ao de antes desta branch. Além disso, sem fonte
+ * inline não há campo de compatibilidade possível — engolir o erro só trocaria
+ * uma exceção clara por outra, pior.
+ */
+function construirFontes(
+  descobertas: FonteDescoberta[],
+  html: string,
+  shaHtml: string,
+): { fontes: FonteCss[]; ignoradas: FolhaIgnorada[] } {
   const cacheArquivos = new Map<string, { texto: string; sha: string }>()
+  const fontes: FonteCss[] = []
+  const ignoradas: FolhaIgnorada[] = []
 
-  return descobertas.map(f => {
-    let texto: string
-    let sha: string
+  for (const f of descobertas) {
     if (f.tipo === 'inline') {
       // O próprio HTML já lido — nunca reler do disco pra fonte inline.
-      texto = html
-      sha = shaHtml
-    } else {
+      const css = html.slice(f.base, f.fim)
+      fontes.push({
+        tipo: 'inline',
+        arquivo: f.arquivo,
+        css,
+        base: f.base,
+        fim: f.fim,
+        ordem: f.ordem,
+        root: postcss.parse(css),
+        sha: shaHtml,
+        textoDoArquivo: html,
+      })
+      continue
+    }
+
+    try {
+      let texto: string
+      let sha: string
       const emCache = cacheArquivos.get(f.arquivo)
       if (emCache) {
         texto = emCache.texto
@@ -132,24 +179,34 @@ function construirFontes(descobertas: FonteDescoberta[], html: string, shaHtml: 
         sha = createHash('sha256').update(texto).digest('hex')
         cacheArquivos.set(f.arquivo, { texto, sha })
       }
-    }
 
-    const css = texto.slice(f.base, f.fim)
-    return {
-      tipo: f.tipo,
-      arquivo: f.arquivo,
-      css,
-      base: f.base,
-      ordem: f.ordem,
-      root: postcss.parse(css),
-      sha,
-      textoDoArquivo: texto,
+      // O `fim` que veio da descoberta é o tamanho em BYTES (`stat`); aqui já
+      // existe o TEXTO, então o fim real é `texto.length` (unidades UTF-16).
+      // Num `.css` acentuado — "/* configuração */" — os dois números são
+      // diferentes, e é este que descreve o conteúdo.
+      const fim = texto.length
+      const css = texto.slice(f.base, fim)
+      fontes.push({
+        tipo: 'arquivo',
+        arquivo: f.arquivo,
+        css,
+        base: f.base,
+        fim,
+        ordem: f.ordem,
+        root: postcss.parse(css),
+        sha,
+        textoDoArquivo: texto,
+      })
+    } catch {
+      ignoradas.push({ href: f.href ?? f.arquivo, motivo: 'ilegivel' })
     }
-  })
+  }
+
+  return { fontes, ignoradas }
 }
 
 /**
- * Fonte usada pelos campos de compatibilidade: sempre a ÚLTIMA fonte
+ * Fonte usada pelos campos de compatibilidade: sempre a PRIMEIRA fonte
  * inline. `montarContexto` garante que existe pelo menos uma antes de
  * chamar esta função — sem fonte inline, o documento é recusado bem antes
  * de chegar aqui, porque o resto do motor (Editor, findRule, etc.) ainda
@@ -157,10 +214,19 @@ function construirFontes(descobertas: FonteDescoberta[], html: string, shaHtml: 
  * que descrevem o HTML. Apontar essa compat pra uma fonte de arquivo faria
  * o motor escrever offsets do `.css` por cima do HTML — corrupção
  * silenciosa (é exatamente esse o bug que esta função existe pra evitar).
+ *
+ * PRIMEIRA, e não a última, porque o contrato desta branch é INÉRCIA: até
+ * aqui a compat era `CSSselect.selectOne('style', doc)`, que devolve o
+ * primeiro `<style>` do documento. Escolher "a que vence a cascata" é uma
+ * mudança de comportamento deliberada, e ela pertence à parte 2, junto com o
+ * tratamento de cascata de verdade. Com a última, um `<style>` dentro de um
+ * `<svg>` inline (o que o Figma/Illustrator exporta) passaria a ser a folha
+ * editada, escondendo as regras do `<head>` e anexando regra nova dentro do
+ * `<svg>`.
  */
 function fonteCompat(fontes: FonteCss[]): FonteCss {
-  for (let i = fontes.length - 1; i >= 0; i--) {
-    if (fontes[i]!.tipo === 'inline') return fontes[i]!
+  for (const f of fontes) {
+    if (f.tipo === 'inline') return f
   }
   // montarContexto já garantiu uma fonte inline antes de chamar — não deveria acontecer.
   throw new Error('Fonte de compatibilidade sem bloco <style> — bug interno em montarContexto.')
@@ -184,7 +250,7 @@ function montarContexto(doc: unknown, html: string, descoberta: { fontes: FonteD
     throw new Error(mensagemSemFonte(rotulo, descoberta.ignoradas, externas))
   }
 
-  const fontes = construirFontes(descoberta.fontes, html, shaHtml)
+  const { fontes, ignoradas: ilegiveis } = construirFontes(descoberta.fontes, html, shaHtml)
   const compat = fonteCompat(fontes)
 
   return {
@@ -192,7 +258,7 @@ function montarContexto(doc: unknown, html: string, descoberta: { fontes: FonteD
     doc,
     sha: shaHtml,
     fontes,
-    ignoradas: descoberta.ignoradas,
+    ignoradas: [...descoberta.ignoradas, ...ilegiveis],
     css: compat.css,
     root: compat.root,
     cssStart: compat.base,
