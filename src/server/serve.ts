@@ -409,14 +409,36 @@ export async function serve(opts: ServeOptions): Promise<PincelServer> {
           }
         }
 
-        ctx = load(opts.file)
+        // `try` PRÓPRIO, pelo mesmo motivo do caminho de desfazer: a edição
+        // JÁ ESTÁ NO DISCO. Um `load` que estoure aqui (uma folha do
+        // documento em estado impossível de ler no instante exato) não pode
+        // virar `error` — o cliente pensaria que a edição falhou — nem subir
+        // e matar o processo, levando junto a pilha de desfazer, que só vive
+        // em memória. `ctx` desatualizado vira `conflict` na próxima edição,
+        // que é recuperável.
+        try {
+          ctx = load(opts.file)
+        } catch {
+          /* ver comentário acima */
+        }
         ws.send(JSON.stringify({
           type: 'ok', sha, level: d.level, targets: d.targets, avisoGit, rule,
           podeDesfazer: pilha.podeDesfazer(),
         }))
       } catch (e) {
         if (e instanceof ShaConflictError) {
-          ctx = load(opts.file)
+          // `try` PRÓPRIO também aqui: este `load` roda DENTRO do `catch`, e
+          // uma exceção nele não teria mais nenhum `catch` acima — escaparia
+          // do listener de `message` e mataria o processo (com a pilha de
+          // desfazer junto). E é exatamente o estado em que ele tem mais
+          // chance de estourar: o disco acabou de ser mexido por outro
+          // agente, que é o que causou o conflito. Sem recarregar, `ctx`
+          // continua velho e a próxima edição conflita de novo — recuperável.
+          try {
+            ctx = load(opts.file)
+          } catch {
+            /* ver comentário acima */
+          }
           ws.send(JSON.stringify({ type: 'conflict' }))
           return
         }
