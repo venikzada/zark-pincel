@@ -18,7 +18,13 @@ interface NoDeFolha {
 
 export interface FonteDescoberta {
   tipo: 'inline' | 'arquivo'
-  /** Caminho ABSOLUTO do arquivo que contém o CSS (o próprio HTML, se inline). */
+  /**
+   * Caminho ABSOLUTO e REAL (pós-`realpathSync`) do arquivo que contém o
+   * CSS (o próprio HTML, se inline) — nunca o caminho de um symlink que
+   * aponte pra ele. Quem grava depois faz `rename` atômico sobre este
+   * caminho; gravar sobre um symlink o substituiria por um arquivo comum,
+   * destruindo a organização do projeto do usuário numa edição de cor.
+   */
   arquivo: string
   /** Offset onde o CSS começa DENTRO desse arquivo. Sempre 0 para folha externa. */
   base: number
@@ -70,6 +76,16 @@ export function descobrirFontes(doc: unknown, _html: string, arquivoHtml: string
     pastaHtmlReal = pastaHtml
   }
 
+  // Mesma lógica para o próprio HTML: se `arquivoHtml` for (ou estiver
+  // atrás de) um symlink, a fonte inline também precisa apontar pro
+  // arquivo real — é nele que a gravação atômica vai fazer `rename`.
+  let arquivoHtmlReal: string
+  try {
+    arquivoHtmlReal = realpathSync(arquivoHtml)
+  } catch {
+    arquivoHtmlReal = arquivoHtml
+  }
+
   const fontes: FonteDescoberta[] = []
   const ignoradas: FolhaIgnorada[] = []
 
@@ -80,7 +96,7 @@ export function descobrirFontes(doc: unknown, _html: string, arquivoHtml: string
 
       fontes.push({
         tipo: 'inline',
-        arquivo: arquivoHtml,
+        arquivo: arquivoHtmlReal,
         base: loc.startTag.endOffset,
         fim: loc.endTag.startOffset,
         ordem: fontes.length,
@@ -146,7 +162,7 @@ export function descobrirFontes(doc: unknown, _html: string, arquivoHtml: string
 
     fontes.push({
       tipo: 'arquivo',
-      arquivo: alvo,
+      arquivo: alvoReal,
       base: 0,
       fim: info.size,
       ordem: fontes.length,

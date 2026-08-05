@@ -1,6 +1,6 @@
 // test/server/css-sources.test.ts
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
-import { mkdtempSync, rmSync, writeFileSync, mkdirSync, symlinkSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync, mkdirSync, symlinkSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import * as parse5 from 'parse5'
@@ -46,7 +46,7 @@ describe('descobrirFontes', () => {
     expect(fontes).toHaveLength(2)
     expect(fontes[0]?.tipo).toBe('arquivo')
     expect(fontes[0]?.ordem).toBe(0)
-    expect(fontes[0]?.arquivo).toBe(join(dir, 'tokens.css'))
+    expect(fontes[0]?.arquivo).toBe(realpathSync(join(dir, 'tokens.css')))
     expect(fontes[0]?.base).toBe(0)
     expect(fontes[1]?.tipo).toBe('inline')
     expect(fontes[1]?.ordem).toBe(1)
@@ -59,7 +59,10 @@ describe('descobrirFontes', () => {
 </head><body></body></html>`
     const { fontes } = descobrir(html, { 'tokens.css': ':root{}', 'components.css': '.c{}' })
 
-    expect(fontes.map(f => f.arquivo)).toEqual([join(dir, 'tokens.css'), join(dir, 'components.css')])
+    expect(fontes.map(f => f.arquivo)).toEqual([
+      realpathSync(join(dir, 'tokens.css')),
+      realpathSync(join(dir, 'components.css')),
+    ])
     expect(fontes.map(f => f.ordem)).toEqual([0, 1])
   })
 
@@ -68,7 +71,7 @@ describe('descobrirFontes', () => {
     const { fontes, ignoradas } = descobrir(html, { 'css/base.css': '.d{}' })
 
     expect(ignoradas).toHaveLength(0)
-    expect(fontes[0]?.arquivo).toBe(join(dir, 'css', 'base.css'))
+    expect(fontes[0]?.arquivo).toBe(realpathSync(join(dir, 'css', 'base.css')))
   })
 
   it('folha REMOTA não vira fonte editável e é reportada', () => {
@@ -142,7 +145,11 @@ describe('descobrirFontes', () => {
     expect(ignoradas).toEqual([{ href: 'inocente.css', motivo: 'fora-da-pasta' }])
   })
 
-  it('symlink que aponta para DENTRO da própria pasta continua sendo aceito', () => {
+  it('symlink que aponta para DENTRO da própria pasta continua sendo aceito, e `arquivo` é o ALVO real — não o link', () => {
+    // Prova que uma gravação futura (rename atômico) nunca vai escrever em
+    // cima do symlink: `arquivo` tem que ser o caminho de `real.css`, não o
+    // de `atalho.css`. Devolver o link faria o `rename` substituí-lo por um
+    // arquivo comum, destruindo a organização do projeto do usuário.
     const projeto = join(dir, 'projeto2')
     mkdirSync(projeto, { recursive: true })
     writeFileSync(join(projeto, 'real.css'), '.i{}', 'utf8')
@@ -157,7 +164,8 @@ describe('descobrirFontes', () => {
 
     expect(ignoradas).toHaveLength(0)
     expect(fontes).toHaveLength(1)
-    expect(fontes[0]?.arquivo).toBe(join(projeto, 'atalho.css'))
+    expect(fontes[0]?.arquivo).toBe(realpathSync(join(projeto, 'real.css')))
+    expect(fontes[0]?.arquivo).not.toBe(join(projeto, 'atalho.css'))
   })
 
   it('IMPORTANT: query string e fragmento não impedem achar o arquivo real', () => {
@@ -169,8 +177,8 @@ describe('descobrirFontes', () => {
 
     expect(ignoradas).toHaveLength(0)
     expect(fontes).toHaveLength(2)
-    expect(fontes[0]?.arquivo).toBe(join(dir, 'base.css'))
-    expect(fontes[1]?.arquivo).toBe(join(dir, 'base.css'))
+    expect(fontes[0]?.arquivo).toBe(realpathSync(join(dir, 'base.css')))
+    expect(fontes[1]?.arquivo).toBe(realpathSync(join(dir, 'base.css')))
   })
 
   it('IMPORTANT: diretório existente não vira arquivo — cai em inexistente', () => {
@@ -219,7 +227,7 @@ describe('descobrirFontes', () => {
 
     expect(fontes).toHaveLength(2)
     expect(fontes.every(f => f.tipo === 'inline')).toBe(true)
-    expect(fontes.every(f => f.arquivo === join(dir, 'index.html'))).toBe(true)
+    expect(fontes.every(f => f.arquivo === realpathSync(join(dir, 'index.html')))).toBe(true)
     expect(fontes.map(f => f.ordem)).toEqual([0, 1])
     expect(html.slice(fontes[0]!.base, fontes[0]!.fim)).toBe('.l1 { color: red }')
     expect(html.slice(fontes[1]!.base, fontes[1]!.fim)).toBe('.l2 { color: green }')
@@ -252,7 +260,7 @@ describe('descobrirFontes', () => {
     const { fontes, ignoradas } = descobrir(html, { 'existe.css': '.f{}' })
 
     expect(fontes).toHaveLength(1)
-    expect(fontes[0]?.arquivo).toBe(join(dir, 'existe.css'))
+    expect(fontes[0]?.arquivo).toBe(realpathSync(join(dir, 'existe.css')))
     expect(ignoradas).toEqual([{ href: 'sumiu.css', motivo: 'inexistente' }])
   })
 
