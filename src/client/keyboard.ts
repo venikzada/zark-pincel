@@ -46,6 +46,30 @@ export function estaDigitando(alvo: EventTarget | null): boolean {
 }
 
 /**
+ * O elemento REAL que recebeu o evento — atravessando shadow roots.
+ *
+ * O listener de teclado mora em `document`, e o painel do pincel vive numa
+ * shadow root ABERTA. Em navegador de verdade o *retargeting* faz `e.target`,
+ * visto do `document`, ser o HOST (uma `div` comum) — nunca a `<textarea>` do
+ * grupo "Pedir pra IA" lá dentro. Com `e.target`, `estaDigitando` devolveria
+ * `false` e o Ctrl+Z seria sequestrado no meio do pedido que o usuário está
+ * escrevendo. `composedPath()[0]` entrega o elemento de verdade.
+ *
+ * happy-dom NÃO implementa retargeting (lá `e.target` já chega como a
+ * textarea), então a suíte rápida garantia o oposto do comportamento real —
+ * a prova desta função é o teste em Chrome real.
+ *
+ * Cai de volta em `e.target` quando `composedPath` não existe ou vem vazia:
+ * nunca vale trocar um alvo conhecido por `null`.
+ */
+export function alvoDoEvento(
+  e: { target: EventTarget | null; composedPath?: () => EventTarget[] },
+): EventTarget | null {
+  const caminho = e.composedPath?.()
+  return caminho && caminho.length > 0 ? caminho[0] ?? e.target : e.target
+}
+
+/**
  * Decide se a combinação é desfazer, refazer, ou nenhum dos dois. Pura: não
  * toca DOM nem rede — quem liga isto ao WebSocket é bootstrap.ts, que é
  * também onde mora a guarda de `estaDigitando` (só lá existe o `target`).
