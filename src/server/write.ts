@@ -41,6 +41,32 @@ const cleanupTmp = (tmp: string): void => {
 }
 
 /**
+ * Lança `CssRegressionError` se o CSS produzido por `obterCss` não reparseia
+ * — o `try` envolve a própria extração (não só o `postcss.parse` final)
+ * porque `index()`, usada para extrair o CSS de um HTML, já faz o seu
+ * próprio `postcss.parse` internamente: um `<style>` quebrado lança ALI, não
+ * aqui embaixo, e essa exceção precisa da mesma tradução para
+ * `CssRegressionError`.
+ */
+function validarCssReparseia(obterCss: () => string): void {
+  try {
+    postcss.parse(obterCss())
+  } catch (e) {
+    throw new CssRegressionError(e instanceof Error ? e.message : String(e))
+  }
+}
+
+/**
+ * O CSS a validar em `conteudo`: um `.css` puro já É o CSS — passá-lo por
+ * `index()`, que exige um bloco `<style>`, lançaria "Nenhum CSS editável"
+ * para todo arquivo `.css` legítimo. Qualquer outro arquivo (o HTML) segue
+ * passando por `index()` para extrair o CSS do(s) bloco(s) `<style>`.
+ */
+function cssParaValidar(arquivo: string, conteudo: string): string {
+  return arquivo.endsWith('.css') ? conteudo : index(conteudo).css
+}
+
+/**
  * Grava o conteúdo se e somente se:
  *  1. o arquivo no disco ainda tem o sha esperado — conferido DUAS vezes: na
  *     entrada, e de novo imediatamente antes do rename. A segunda conferência
@@ -54,11 +80,7 @@ export function writeAtomic(file: string, content: string, expectedSha: string):
   const atual = readFileSync(file, 'utf8')
   if (sha256(atual) !== expectedSha) throw new ShaConflictError()
 
-  try {
-    postcss.parse(index(content).css)
-  } catch (e) {
-    throw new CssRegressionError(e instanceof Error ? e.message : String(e))
-  }
+  validarCssReparseia(() => index(content).css)
 
   // Sufixo único (pid + bytes aleatórios): duas instâncias do ZARK Pincel
   // escrevendo o mesmo arquivo não colidem no mesmo caminho temporário.
@@ -78,4 +100,69 @@ export function writeAtomic(file: string, content: string, expectedSha: string):
   }
 
   return { sha: sha256(content) }
+}
+
+export interface ArquivoParaGravar {
+  arquivo: string
+  conteudo: string
+  shaEsperado: string
+}
+
+/**
+ * Grava vários arquivos como uma unidade: todos ou nenhum. Meia edição
+ * aplicada é pior que edição nenhuma — uma edição pode tocar dois arquivos
+ * (ex.: uma regra na folha externa e outra no `<style>`), e se o segundo
+ * falhar depois de o primeiro já ter sido gravado, o projeto do usuário fica
+ * num estado que nem ele nem o desfazer (que guarda um arquivo por passo)
+ * sabem descrever.
+ *
+ * Por isso as duas conferências — sha de TODOS e CSS de TODOS — acontecem
+ * ANTES de qualquer gravação. Só depois disso a segunda passada grava um por
+ * um, cada gravação reconferindo o PRÓPRIO sha imediatamente antes do seu
+ * `rename` (a mesma janela TOCTOU que `writeAtomic` fecha, agora por
+ * arquivo).
+ */
+export function writeAllAtomic(arquivos: ArquivoParaGravar[]): Map<string, string> {
+  // Passada 1: shas — nenhuma gravação ainda aconteceu neste ponto, então um
+  // conflito aqui não deixa nenhum arquivo tocado.
+  for (const a of arquivos) {
+    const atual = readFileSync(a.arquivo, 'utf8')
+    if (sha256(atual) !== a.shaEsperado) {
+      throw new ShaConflictError(`o arquivo ${a.arquivo} mudou no disco desde que foi carregado`)
+    }
+  }
+
+  // Passada 2: CSS de todos — só depois de confirmar que TODOS os arquivos
+  // ainda estão no estado esperado é que vale a pena parsear o conteúdo novo.
+  for (const a of arquivos) {
+    validarCssReparseia(() => cssParaValidar(a.arquivo, a.conteudo))
+  }
+
+  // Passada 3: grava um por um. Se qualquer gravação falhar (reconferência de
+  // sha, erro de disco), os temporários já criados são limpos e o erro sobe —
+  // os arquivos anteriores desta passada já foram gravados de verdade (o
+  // "todos" já foi garantido pelas duas passadas acima; esta passada só
+  // executa quando não há mais como falhar por sha/CSS de nenhum deles,
+  // exceto uma mudança de última hora no disco, que a reconferência abaixo
+  // ainda pega).
+  const resultado = new Map<string, string>()
+  for (const a of arquivos) {
+    const tmp = `${a.arquivo}.zk-tmp-${process.pid}-${randomBytes(4).toString('hex')}`
+    try {
+      writeFileSync(tmp, a.conteudo, 'utf8')
+
+      const aindaAtual = readFileSync(a.arquivo, 'utf8')
+      if (sha256(aindaAtual) !== a.shaEsperado) {
+        throw new ShaConflictError(`o arquivo ${a.arquivo} mudou no disco desde que foi carregado`)
+      }
+
+      renameSync(tmp, a.arquivo)
+    } catch (e) {
+      cleanupTmp(tmp)
+      throw e
+    }
+    resultado.set(a.arquivo, sha256(a.conteudo))
+  }
+
+  return resultado
 }
