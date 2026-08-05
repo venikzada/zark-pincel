@@ -227,6 +227,79 @@ describe('desfazer e refazer', () => {
     ws.close()
   })
 
+  it('editar, mexer POR FORA, editar de novo (conflito) e então desfazer: o trabalho externo sobrevive', async () => {
+    // Este é o caminho que entrava por outra porta: o `catch` do PATCH
+    // recarregava `ctx` no conflito, e o desfazer — que confiava em `ctx.sha`
+    // — encontrava os shas batendo e SOBRESCREVIA o trabalho do outro agente
+    // respondendo `undo-ok`. O sha esperado tem que sair do PRÓPRIO PASSO.
+    const { ws, arquivo } = await abrir()
+
+    const ok = await trocar(ws, editar(await shaAtual(), '30px'))
+    expect(ok.type).toBe('ok')
+
+    // um agente de IA acrescenta trabalho ao arquivo, por fora
+    const comTrabalhoExterno = readFileSync(arquivo, 'utf8')
+      .replace('<body>', '<body>\n<p>trabalho de outro agente</p>')
+    writeFileSync(arquivo, comTrabalhoExterno, 'utf8')
+
+    // o usuário edita de novo: o servidor recusa por conflito
+    const conflito = await trocar(ws, editar(ok.sha as string, '40px'))
+    expect(conflito.type).toBe('conflict')
+
+    // e AGORA aperta Ctrl+Z — o passo empilhado não corresponde mais ao disco
+    const desfazer = await trocar(ws, { type: 'undo' })
+    expect(desfazer.type).toBe('undo-recusado')
+    expect(readFileSync(arquivo, 'utf8')).toContain('trabalho de outro agente')
+    expect(readFileSync(arquivo, 'utf8')).toBe(comTrabalhoExterno)
+    ws.close()
+  })
+
+  it('a pilha sobrevive à RECONEXÃO: desfazer duas edições por um WebSocket novo', async () => {
+    // Em produção o cliente faz `location.reload()` a cada `undo-ok`, então o
+    // segundo Ctrl+Z SEMPRE chega por uma conexão nova. A pilha mora no
+    // closure de serve(), não por conexão — é isto que fixa essa suposição.
+    const { ws, arquivo } = await abrir()
+    const original = readFileSync(arquivo, 'utf8')
+
+    const um = await trocar(ws, editar(await shaAtual(), '30px'))
+    expect(um.type).toBe('ok')
+    const dois = await trocar(ws, editar(um.sha as string, '40px'))
+    expect(dois.type).toBe('ok')
+
+    ws.close()
+    await new Promise(res => ws.once('close', res))
+
+    const novo = new WebSocket(`ws://127.0.0.1:${servidor!.port}`)
+    await new Promise(res => novo.once('open', res))
+
+    const primeiro = await trocar(novo, { type: 'undo' })
+    expect(primeiro.type).toBe('undo-ok')
+    const segundo = await trocar(novo, { type: 'undo' })
+    expect(segundo.type).toBe('undo-ok')
+
+    expect(readFileSync(arquivo, 'utf8')).toBe(original)
+    novo.close()
+  })
+
+  it('desfazer uma edição de TEXTO devolve o texto anterior — não só estilo', async () => {
+    const { ws, arquivo } = await abrir()
+    const original = readFileSync(arquivo, 'utf8')
+
+    const ok = await trocar(ws, {
+      type: 'patch',
+      sha: await shaAtual(),
+      req: { kind: 'text', zkId: 0, texto: 'Tchau' },
+    })
+    expect(ok.type).toBe('ok')
+    expect(readFileSync(arquivo, 'utf8')).toContain('Tchau')
+
+    const desfeito = await trocar(ws, { type: 'undo' })
+    expect(desfeito.type).toBe('undo-ok')
+    expect(readFileSync(arquivo, 'utf8')).toBe(original)
+    expect(readFileSync(arquivo, 'utf8')).toContain('>Oi<')
+    ws.close()
+  })
+
   it('depois de uma recusa, o passo NÃO foi perdido: recarregando o estado, desfazer volta a funcionar', async () => {
     const { ws, arquivo } = await abrir()
     let sha = ((await fetch(`http://127.0.0.1:${servidor!.port}/__zk/state`).then(r => r.json())) as { sha: string }).sha
