@@ -1725,6 +1725,42 @@ describe.skipIf(!chromePath)('aceitação em Chrome real — M5: HTML sem <style
     expect(texto).not.toContain('2 folhas')
   }, 20_000)
 
+  /**
+   * O teste que prova que o CAMINHO DO NAVEGADOR funciona: não basta o
+   * servidor mandar `__ZK_RULES` com as regras das folhas locais — o Chrome
+   * precisa ter BAIXADO e APLICADO os `.css`.
+   *
+   * Enquanto o servidor respondia o HTML carimbado (como `text/html`) a
+   * QUALQUER URL, `/components.css` chegava como HTML e o Chrome, em
+   * standards mode, recusava aplicar: a página abria sem estilo nenhum. Todas
+   * as propriedades conferidas aqui só podem vir das folhas externas — nenhum
+   * default do navegador produz padding 24px num `div`.
+   */
+  it('o CSS externo está de fato APLICADO na página — getComputedStyle prova o que só o `.css` poderia produzir', async () => {
+    const computado = await evaluate<{ padding: string; fundo: string; larguraMax: string; folhas: number }>(cdp, `
+      (() => {
+        const card = document.querySelector('.card');
+        const pagina = document.querySelector('.pagina');
+        const c = getComputedStyle(card);
+        return {
+          padding: c.paddingTop,
+          fundo: c.backgroundColor,
+          larguraMax: getComputedStyle(pagina).maxWidth,
+          folhas: [...document.styleSheets].filter(f => { try { return f.cssRules.length > 0 } catch { return false } }).length,
+        };
+      })()
+    `)
+
+    // components.css: só ele declara padding no .card (default de div é 0px)
+    expect(computado.padding).toBe('24px')
+    // components.css + tokens.css juntos: background: var(--cor-cartao)
+    expect(computado.fundo).toBe('rgb(242, 242, 242)')
+    // components.css: max-width no container (default de main é none)
+    expect(computado.larguraMax).toBe('960px')
+    // e as DUAS folhas locais entraram de verdade no documento
+    expect(computado.folhas).toBeGreaterThanOrEqual(2)
+  }, 20_000)
+
   it('clicar no título e apertar ArrowUp grava em components.css — index.html e tokens.css ficam byte a byte idênticos', async () => {
     // as regras das DUAS folhas locais chegaram ao cliente
     const seletores = await evaluate<string[]>(cdp, `window.__ZK_RULES.map(r => r.selector)`)
@@ -1759,15 +1795,75 @@ describe.skipIf(!chromePath)('aceitação em Chrome real — M5: HTML sem <style
       { message: 'o ArrowUp nunca gravou nada em components.css' },
     )
 
-    // a folha que governa o elemento mudou, e mudou no lugar certo
+    // a folha que governa o elemento mudou, e mudou no lugar certo — com o
+    // valor EXATO: 32px declarado + o passo de 2 do ArrowUp. Um regex que
+    // aceitasse qualquer número passaria mesmo com a página sem estilo.
     expect(componentsDepois).not.toContain('font-size: 32px;')
-    expect(componentsDepois).toMatch(/\.titulo \{\n  font-size: \d+(\.\d+)?px;/)
+    expect(componentsDepois).toMatch(/\.titulo \{\n  font-size: 34px;/)
     // e nada de carimbo do servidor vazou pro arquivo do usuário
     expect(componentsDepois).not.toContain('data-zk-id')
 
     // os outros dois arquivos não foram tocados — byte a byte
     expect(readFileSync(file, 'utf8')).toBe(htmlAntes)
     expect(readFileSync(tokens, 'utf8')).toBe(tokensAntes)
+  }, 30_000)
+
+  /**
+   * O teste anterior usa `.titulo`, um `<h1>` cujo valor declarado (32px) é
+   * IGUAL ao default do navegador (2em) — estilizado ou não, o número gravado
+   * sairia o mesmo, e ele não distingue os dois mundos.
+   *
+   * Este usa `.card h2`: 20px declarado contra 24px (1.5em) do default de
+   * `<h2>`. O passo A+/A- escala a notação do autor por
+   * `desejado / computedAtual`, então o número que vai pro disco DENUNCIA qual
+   * computado o navegador tinha na hora:
+   *   - com o `.css` aplicado:  20 × (22/20) = 22px
+   *   - sem o `.css` aplicado:  20 × (26/24) = 21.667px
+   * É o mesmo defeito do Critical 1 visto pela ponta da gravação.
+   */
+  it('num alvo cujo declarado DIFERE do default do navegador, o número gravado é exato: 22px (e nunca 21.667px)', async () => {
+    const componentsAntes = readFileSync(components, 'utf8')
+    expect(componentsAntes).toContain('font-size: 20px;')   // .card h2
+
+    // pré-condição: o navegador está com o valor DECLARADO, não com o default
+    const computadoAntes = await evaluate<string>(cdp, `getComputedStyle(document.querySelector('.card h2')).fontSize`)
+    expect(computadoAntes, 'o <h2> não está com o valor do components.css — o CSS externo não foi aplicado').toBe('20px')
+
+    await scrollIntoViewAndSettle(cdp, '.card h2')
+    const ponto = await evaluate<{ x: number; y: number } | null>(cdp, RETANGULO_DE('.card h2'))
+    expect(ponto, 'não achei o .card h2 na página servida').not.toBeNull()
+    if (!ponto) return
+
+    await clickAt(cdp, ponto.x, ponto.y)
+    await waitFor(
+      () => evaluate<boolean>(cdp, `
+        (() => {
+          const p = ${ACHAR_HOST}.shadowRoot.querySelector('.painel');
+          return !!(p && p.textContent.includes('h2'));
+        })()
+      `),
+      { message: 'o painel nunca mostrou a seleção do h2 depois do clique' },
+    )
+
+    await pressKey(cdp, 'ArrowUp')
+
+    // `.card h2` atinge os DOIS cartões: o diálogo de N elementos aparece
+    // antes de qualquer gravação — respondemos "mudar todos".
+    const botaoTodos = await waitFor(
+      () => evaluate<{ x: number; y: number } | null>(cdp, RETANGULO_NO_SHADOW('#mudar-todos')),
+      { message: 'o diálogo de N elementos nunca apareceu depois do ArrowUp no h2' },
+    )
+    expect(readFileSync(components, 'utf8')).toBe(componentsAntes)   // ainda nada gravado
+    await clickAt(cdp, botaoTodos.x, botaoTodos.y)
+
+    const componentsDepois = await waitFor(
+      () => { const atual = readFileSync(components, 'utf8'); return atual === componentsAntes ? null : atual },
+      { message: 'o "mudar todos" nunca gravou nada em components.css' },
+    )
+
+    expect(componentsDepois).toMatch(/\.card h2 \{\n  font-size: 22px;/)
+    // o número que sairia se a página estivesse SEM o CSS externo aplicado
+    expect(componentsDepois).not.toContain('21.667px')
   }, 30_000)
 })
 
