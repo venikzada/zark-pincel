@@ -66,14 +66,24 @@ function validarCssReparseia(obterCss: () => string[]): void {
 }
 
 /**
- * O CSS a validar em `conteudo`: um `.css` puro já É o CSS — o arquivo
- * inteiro. Qualquer outro arquivo (o HTML) tem seu CSS nos blocos `<style>`,
- * e cada bloco é validado por si: um `}` a mais num bloco não pode ser
- * cancelado por um `{` a menos noutro. Zero blocos é resultado LEGÍTIMO —
- * um HTML cujo CSS mora todo em `.css` externo não tem nada a validar aqui.
+ * O CSS a validar em `conteudo`: o HTML do documento tem seu CSS nos blocos
+ * `<style>`, e cada bloco é validado por si — um `}` a mais num bloco não pode
+ * ser cancelado por um `{` a menos noutro. Zero blocos é resultado LEGÍTIMO:
+ * um HTML cujo CSS mora todo em folha externa não tem nada a validar aqui.
+ * Qualquer outro arquivo do documento é uma FOLHA, e uma folha já É o CSS — o
+ * arquivo inteiro.
+ *
+ * Quem decide é `ehHtml` (identidade do arquivo, dita por quem montou a
+ * gravação), nunca a extensão do nome. A descoberta aceita qualquer
+ * `<link rel="stylesheet">` local, sem olhar extensão — `href="assets/estilo"`
+ * e `href="tema.scss"` são folhas tão editáveis quanto um `.css`. Decidir por
+ * `.endsWith('.css')` mandava essas folhas para o extrator de `<style>`, que
+ * não acha bloco nenhum em CSS puro, devolve lista vazia e NÃO VALIDA NADA: a
+ * rede do `CssRegressionError` sumia em silêncio justamente nos arquivos em
+ * que ninguém ia perceber.
  */
-function cssParaValidar(arquivo: string, conteudo: string): string[] {
-  return arquivo.endsWith('.css') ? [conteudo] : blocosDeStyle(conteudo)
+function cssParaValidar(a: ArquivoParaGravar): string[] {
+  return a.ehHtml ? blocosDeStyle(a.conteudo) : [a.conteudo]
 }
 
 /**
@@ -86,11 +96,16 @@ function cssParaValidar(arquivo: string, conteudo: string): string[] {
  *  2. o CSS do conteúdo novo reparseia sem erro.
  * A escrita é atômica: temporário com nome único + rename.
  */
-export function writeAtomic(file: string, content: string, expectedSha: string): { sha: string } {
+export function writeAtomic(
+  file: string,
+  content: string,
+  expectedSha: string,
+  ehHtml: boolean,
+): { sha: string } {
   const atual = readFileSync(file, 'utf8')
   if (sha256(atual) !== expectedSha) throw new ShaConflictError()
 
-  validarCssReparseia(() => cssParaValidar(file, content))
+  validarCssReparseia(() => cssParaValidar({ arquivo: file, conteudo: content, shaEsperado: expectedSha, ehHtml }))
 
   // Sufixo único (pid + bytes aleatórios): duas instâncias do ZARK Pincel
   // escrevendo o mesmo arquivo não colidem no mesmo caminho temporário.
@@ -116,6 +131,13 @@ export interface ArquivoParaGravar {
   arquivo: string
   conteudo: string
   shaEsperado: string
+  /**
+   * Este arquivo é o HTML do documento (e não uma folha de estilo). Decide
+   * COMO o conteúdo novo é validado — ver `cssParaValidar`. É identidade, não
+   * palpite sobre o nome: quem monta a gravação sabe qual dos arquivos é o
+   * HTML (`ctx.arquivoHtml`) e qual é folha (`ctx.fontes`).
+   */
+  ehHtml: boolean
 }
 
 /**
@@ -145,7 +167,7 @@ export function writeAllAtomic(arquivos: ArquivoParaGravar[]): Map<string, strin
   // Passada 2: CSS de todos — só depois de confirmar que TODOS os arquivos
   // ainda estão no estado esperado é que vale a pena parsear o conteúdo novo.
   for (const a of arquivos) {
-    validarCssReparseia(() => cssParaValidar(a.arquivo, a.conteudo))
+    validarCssReparseia(() => cssParaValidar(a))
   }
 
   // Passada 3: grava um por um. Se qualquer gravação falhar (reconferência de

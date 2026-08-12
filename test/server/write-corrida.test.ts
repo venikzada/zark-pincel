@@ -83,8 +83,8 @@ describe('writeAllAtomic — quando a passada 3 (não a passada 1) falha no meio
       let erro: unknown
       try {
         writeAllAtomic([
-          { arquivo: primeiro, conteudo: '.a { color: green; }\n', shaEsperado: sha(conteudoOriginalPrimeiro) },
-          { arquivo: segundo, conteudo: '.b { color: green; }\n', shaEsperado: sha(conteudoOriginalSegundo) },
+          { arquivo: primeiro, conteudo: '.a { color: green; }\n', shaEsperado: sha(conteudoOriginalPrimeiro), ehHtml: false },
+          { arquivo: segundo, conteudo: '.b { color: green; }\n', shaEsperado: sha(conteudoOriginalSegundo), ehHtml: false },
         ])
       } catch (e) {
         erro = e

@@ -120,8 +120,8 @@ describe('writeAllAtomic — todos ou nenhum', () => {
     const fonteHtml = ctx.fontes[1]!
 
     const shas = writeAllAtomic([
-      { arquivo: css, conteudo: '.card { padding: 16px; }\n', shaEsperado: fonteCss.sha },
-      { arquivo: html, conteudo: ctx.html.replace('20px', '30px'), shaEsperado: fonteHtml.sha },
+      { arquivo: css, conteudo: '.card { padding: 16px; }\n', shaEsperado: fonteCss.sha, ehHtml: false },
+      { arquivo: html, conteudo: ctx.html.replace('20px', '30px'), shaEsperado: fonteHtml.sha, ehHtml: true },
     ])
 
     expect(shas.size).toBe(2)
@@ -137,8 +137,8 @@ describe('writeAllAtomic — todos ou nenhum', () => {
     const htmlAntes = readFileSync(html, 'utf8')
 
     expect(() => writeAllAtomic([
-      { arquivo: css, conteudo: '.card { padding: 16px; }\n', shaEsperado: ctx.fontes[0]!.sha },
-      { arquivo: html, conteudo: 'qualquer coisa', shaEsperado: 'sha-que-nao-bate' },
+      { arquivo: css, conteudo: '.card { padding: 16px; }\n', shaEsperado: ctx.fontes[0]!.sha, ehHtml: false },
+      { arquivo: html, conteudo: 'qualquer coisa', shaEsperado: 'sha-que-nao-bate', ehHtml: true },
     ])).toThrow(ShaConflictError)
 
     // meia edição aplicada é pior que edição nenhuma
@@ -162,9 +162,9 @@ describe('writeAllAtomic — todos ou nenhum', () => {
     const outraAntes = readFileSync(outraCss, 'utf8')
 
     expect(() => writeAllAtomic([
-      { arquivo: css, conteudo: '.card { padding: 16px; }\n', shaEsperado: ctx.fontes[0]!.sha },
-      { arquivo: html, conteudo: ctx.html.replace('20px', '30px'), shaEsperado: ctx.fontes[1]!.sha },
-      { arquivo: outraCss, conteudo: '.x { color: blue; }\n', shaEsperado: 'sha-que-nao-bate' },
+      { arquivo: css, conteudo: '.card { padding: 16px; }\n', shaEsperado: ctx.fontes[0]!.sha, ehHtml: false },
+      { arquivo: html, conteudo: ctx.html.replace('20px', '30px'), shaEsperado: ctx.fontes[1]!.sha, ehHtml: true },
+      { arquivo: outraCss, conteudo: '.x { color: blue; }\n', shaEsperado: 'sha-que-nao-bate', ehHtml: false },
     ])).toThrow(ShaConflictError)
 
     // os dois primeiros já tinham passado na conferência de sha — mesmo
@@ -180,8 +180,8 @@ describe('writeAllAtomic — todos ou nenhum', () => {
     const cssAntes = readFileSync(css, 'utf8')
 
     expect(() => writeAllAtomic([
-      { arquivo: css, conteudo: '.card { padding: 16px; }\n', shaEsperado: ctx.fontes[0]!.sha },
-      { arquivo: html, conteudo: ctx.html.replace('.titulo {', '.titulo {{{'), shaEsperado: ctx.fontes[1]!.sha },
+      { arquivo: css, conteudo: '.card { padding: 16px; }\n', shaEsperado: ctx.fontes[0]!.sha, ehHtml: false },
+      { arquivo: html, conteudo: ctx.html.replace('.titulo {', '.titulo {{{'), shaEsperado: ctx.fontes[1]!.sha, ehHtml: true },
     ])).toThrow()
 
     expect(readFileSync(css, 'utf8')).toBe(cssAntes)
@@ -194,7 +194,7 @@ describe('writeAllAtomic — todos ou nenhum', () => {
     // Se a validação ainda usasse index(conteudo).css, isto lançaria
     // "Nenhum CSS editável" para um conteúdo que é CSS perfeitamente válido.
     expect(() => writeAllAtomic([
-      { arquivo: css, conteudo: '.card { padding: 16px; }\n', shaEsperado: ctx.fontes[0]!.sha },
+      { arquivo: css, conteudo: '.card { padding: 16px; }\n', shaEsperado: ctx.fontes[0]!.sha, ehHtml: false },
     ])).not.toThrow()
     expect(readFileSync(css, 'utf8')).toContain('16px')
   })
