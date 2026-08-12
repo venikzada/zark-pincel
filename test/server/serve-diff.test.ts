@@ -5,7 +5,7 @@
  * arquivo desde o commit em que a sessão começou.
  */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
-import { mkdtempSync, copyFileSync, readFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, copyFileSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -106,6 +106,65 @@ describe('mensagem `diff` — com git ligado', () => {
     const texto = r.texto as string
     expect(texto).toContain('+      font-size: 34px;')     // primeira edição
     expect(texto).toContain('border-color')                // segunda edição
+  })
+})
+
+/**
+ * O CENÁRIO-BANDEIRA desta parte 2: o HTML não tem `<style>` nenhum, o CSS
+ * vive num `.css` separado, e a edição cai INTEIRA nesse arquivo. Enquanto
+ * "Ver alterações" perguntava o diff só do HTML, ele respondia "nenhuma
+ * alteração em index.html" logo depois de uma gravação que ESTÁ no disco — a
+ * ferramenta desmentindo a própria evidência que este botão existe pra dar.
+ */
+describe('mensagem `diff` — quando a edição cai inteira numa folha externa', () => {
+  let css: string
+
+  beforeEach(async () => {
+    css = join(dir, 'components.css')
+    writeFileSync(css, '.card { padding: 8px; }\n', 'utf8')
+    writeFileSync(file, `<!doctype html>
+<html><head>
+<link rel="stylesheet" href="components.css">
+</head><body><div class="card">a</div></body></html>
+`, 'utf8')
+    initRepo(dir)
+    server = await serve({ file, overlayScript: '/* noop */' })
+  })
+
+  it('sem nenhuma edição, a frase nomeia TODOS os arquivos da sessão — não só o HTML', async () => {
+    const ws = await conectar()
+    const r = await trocar(ws, { type: 'diff' })
+    ws.close()
+
+    expect(r.type).toBe('diff-ok')
+    expect(r.texto).toBe('nenhuma alteração em index.html, components.css desde que esta sessão começou.')
+  })
+
+  it('editar só o `.css` externo e pedir "Ver alterações" mostra a mudança DO `.css`', async () => {
+    const htmlAntes = readFileSync(file, 'utf8')
+    const ws = await conectar()
+    const ok = await trocar(ws, {
+      type: 'patch', sha: await shaAtual(),
+      req: { kind: 'style', selector: '.card', prop: 'padding', value: '16px', media: null, targetSelector: '.card', zkId: 0 },
+    })
+    expect(ok.type).toBe('ok')
+
+    // pré-condições: a edição foi pro `.css` e o HTML não foi tocado — sem
+    // isto o teste provaria uma ausência trivial.
+    expect(readFileSync(css, 'utf8')).toBe('.card { padding: 16px; }\n')
+    expect(readFileSync(file, 'utf8')).toBe(htmlAntes)
+
+    const r = await trocar(ws, { type: 'diff' })
+    ws.close()
+
+    expect(r.type).toBe('diff-ok')
+    expect(r.git).toBe(true)
+    const texto = r.texto as string
+    expect(texto).toContain('components.css')
+    expect(texto).toContain('-.card { padding: 8px; }')    // o que saiu
+    expect(texto).toContain('+.card { padding: 16px; }')   // o que entrou
+    // e nunca a frase de "não mudou nada"
+    expect(texto).not.toContain('nenhuma alteração')
   })
 })
 

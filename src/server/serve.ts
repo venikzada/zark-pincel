@@ -1,8 +1,8 @@
 import { createServer, type Server } from 'node:http'
 import { readFileSync } from 'node:fs'
-import { dirname, basename } from 'node:path'
+import { dirname, basename, relative, isAbsolute, sep } from 'node:path'
 import { WebSocketServer } from 'ws'
-import { load, arquivoDoDocumento, type DocContext } from './load.js'
+import { load, arquivoDoDocumento, type DocContext, type FonteCss } from './load.js'
 import { stamp } from './stamp.js'
 import { Editor } from './apply.js'
 import { decide, execute, type PatchRequest } from './policy.js'
@@ -203,6 +203,74 @@ function conferirArquivosNoDisco(ctx: DocContext): void {
   }
 }
 
+/**
+ * As folhas EXTERNAS do documento, indexadas pelo caminho com que o navegador
+ * vai pedi-las — o caminho do arquivo relativo à pasta do HTML, que é
+ * exatamente como o `href` do `<link>` resolve contra a página servida na
+ * raiz (`<link href="css/tema.css">` vira `GET /css/tema.css`).
+ *
+ * O mapa é a ÚNICA porta: a URL nunca é resolvida contra o disco. Um pedido
+ * só é atendido se bater com uma folha que a DESCOBERTA já aceitou — e a
+ * descoberta é quem faz a contenção de caminho (lexical + real, symlink e
+ * caixa incluídos, ver css-sources.ts). Refazer aquela checagem aqui, sobre
+ * um caminho vindo da rede, seria uma segunda implementação da mesma regra:
+ * a hora em que as duas divergissem seria a hora em que `GET /../../etc/passwd`
+ * passaria.
+ */
+function folhasServidas(ctx: DocContext): Map<string, FonteCss> {
+  const mapa = new Map<string, FonteCss>()
+  if (!ctx.arquivoHtml) return mapa
+
+  const pastaHtml = dirname(ctx.arquivoHtml)
+  for (const fonte of ctx.fontes) {
+    // Fonte inline já vai dentro do HTML — não tem URL própria.
+    if (fonte.tipo !== 'arquivo') continue
+    const rel = relative(pastaHtml, fonte.arquivo)
+    // Folha que não é descendente da pasta do HTML não tem caminho de URL
+    // possível (a descoberta já não deveria ter aceitado nenhuma assim).
+    if (!rel || rel.startsWith('..') || isAbsolute(rel)) continue
+    mapa.set(rel.split(sep).join('/'), fonte)
+  }
+  return mapa
+}
+
+/**
+ * A folha que responde a esta URL, ou `null` — e aí o pedido segue para o
+ * comportamento de sempre (o HTML carimbado).
+ */
+function folhaDaUrl(ctx: DocContext, url: string | undefined): FonteCss | null {
+  if (url === undefined) return null
+
+  const semQueryNemFragmento = url.replace(/[?#].*$/, '')
+  if (!semQueryNemFragmento.startsWith('/')) return null
+
+  let caminho: string
+  try {
+    // `href="tokens%20do%20tema.css"` chega percent-encoded; um `%` solto
+    // (URL malformada) lança e a resposta vira o HTML de sempre.
+    caminho = decodeURIComponent(semQueryNemFragmento.slice(1))
+  } catch {
+    return null
+  }
+
+  return folhasServidas(ctx).get(caminho) ?? null
+}
+
+/**
+ * Todos os arquivos que ESTA SESSÃO pode ter gravado: o HTML e cada folha
+ * externa do documento. É a lista que "Ver alterações" compara — uma edição
+ * que caiu inteira no `components.css` não encosta no HTML, e perguntar só
+ * pelo HTML respondia "nenhuma alteração" sobre uma edição que está no disco.
+ */
+function arquivosDaSessao(ctx: DocContext): string[] {
+  const arquivos: string[] = []
+  if (ctx.arquivoHtml) arquivos.push(ctx.arquivoHtml)
+  for (const fonte of ctx.fontes) {
+    if (fonte.tipo === 'arquivo' && !arquivos.includes(fonte.arquivo)) arquivos.push(fonte.arquivo)
+  }
+  return arquivos
+}
+
 export async function serve(opts: ServeOptions): Promise<PincelServer> {
   const dir = dirname(opts.file)
   const usarGit = opts.useGit !== false && isRepo(dir)
@@ -220,6 +288,27 @@ export async function serve(opts: ServeOptions): Promise<PincelServer> {
       res.end(JSON.stringify({ sha: ctx.sha, file: arquivoEditado }))
       return
     }
+    // As folhas EXTERNAS do documento, servidas como CSS de verdade. Sem
+    // isto, o navegador pedia `/components.css`, recebia o HTML carimbado
+    // como `text/html`, e em standards mode RECUSAVA aplicar: o usuário
+    // editava clicando numa página sem estilo nenhum — outro layout, outros
+    // alvos de clique — e o passo A+/A- escalava a notação do autor pelo
+    // computado PADRÃO do navegador, gravando um número que ninguém pediu.
+    const folha = folhaDaUrl(ctx, req.url)
+    if (folha) {
+      // Servido do TEXTO QUE O CONTEXTO JÁ TEM, não de uma releitura do
+      // disco: é exatamente o mesmo conteúdo de que saíram `__ZK_RULES` e a
+      // decisão de cascata que a página vai usar, e é ele que o sha da
+      // sessão protege. Reler aqui abriria a chance de a folha na tela ser
+      // uma versão e a do editor ser outra — e essa divergência é
+      // precisamente o defeito que a ferramenta inteira existe pra evitar.
+      // Toda gravação recarrega `ctx` (`load`), então "o que o contexto tem"
+      // continua sendo o que está no disco depois de cada edição.
+      res.writeHead(200, { 'content-type': 'text/css; charset=utf-8', 'cache-control': 'no-store' })
+      res.end(folha.textoDoArquivo)
+      return
+    }
+
     const { html } = stamp(ctx, opts.overlayScript, arquivoEditado)
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
     res.end(html)
@@ -294,9 +383,15 @@ export async function serve(opts: ServeOptions): Promise<PincelServer> {
           return
         }
         try {
-          const bruto = diffSince(dir, arquivoEditado, shaGitDaSessao)
+          // TODOS os arquivos da sessão, não só o HTML: desde que a gravação
+          // passa a cair na folha certa, a edição pode viver inteira num
+          // `.css` externo — e o diff do HTML sozinho respondia "nenhuma
+          // alteração" logo depois de uma gravação que ESTÁ no disco.
+          const arquivos = arquivosDaSessao(ctx)
+          const bruto = diffSince(dir, arquivos, shaGitDaSessao)
+          const nomes = arquivos.map(a => basename(a)).join(', ')
           const texto = bruto.trim() === ''
-            ? `nenhuma alteração em ${arquivoEditado} desde que esta sessão começou.`
+            ? `nenhuma alteração em ${nomes} desde que esta sessão começou.`
             : bruto
           ws.send(JSON.stringify({ type: 'diff-ok', git: true, texto }))
         } catch (e) {
@@ -333,6 +428,10 @@ export async function serve(opts: ServeOptions): Promise<PincelServer> {
           arquivo: a.arquivo,
           conteudo: refazendo ? a.depois : a.antes,
           shaEsperado: sha256(refazendo ? a.antes : a.depois),
+          // Identidade, nunca extensão: o HTML do documento é o arquivo que
+          // `ctx.arquivoHtml` nomeia; qualquer outro arquivo do passo é uma
+          // folha, e uma folha é validada como CSS inteiro.
+          ehHtml: a.arquivo === ctx.arquivoHtml,
         }))
         let shaGravado: string
         try {
@@ -435,19 +534,28 @@ export async function serve(opts: ServeOptions): Promise<PincelServer> {
         // governa o elemento, só o HTML, ou os dois (a classe modificadora do
         // "só este"). Nada aqui presume que o HTML é um deles.
         const alterados = ed.arquivosAlterados()
-        if (alterados.size === 0) {
-          // `execute` sem nenhuma escrita não é sucesso: seria exatamente o
-          // "responde ok e não grava" que esta ferramenta existe pra não
-          // fazer. Erro explícito, com o nível que produziu o nada.
-          throw new Error(`a edição de nível ${d.level} não produziu mudança em nenhum arquivo`)
-        }
 
         const paraGravar: ArquivoParaGravar[] = []
         const arquivosDoPasso: ArquivoDoPasso[] = []
         for (const [arquivo, conteudo] of alterados) {
           const original = arquivoDoDocumento(ctx, arquivo)
-          paraGravar.push({ arquivo, conteudo, shaEsperado: original.sha })
+          // Arquivo cujo conteúdo novo é IDÊNTICO ao original fica de fora:
+          // gravar o valor que já estava lá (mesma cor, mesmo px) produz um
+          // `rename` que não muda byte nenhum e, pior, empilharia um passo de
+          // desfazer com `antes === depois` — um Ctrl+Z que responde
+          // `undo-ok` sem desfazer nada. É a mesma forma de defeito que já
+          // saiu do `undo.ts`, e ela não pode voltar por esta porta.
+          if (conteudo === original.texto) continue
+          paraGravar.push({ arquivo, conteudo, shaEsperado: original.sha, ehHtml: arquivo === ctx.arquivoHtml })
           arquivosDoPasso.push({ arquivo, antes: original.texto, depois: conteudo })
+        }
+
+        if (paraGravar.length === 0) {
+          // Nada a gravar: ou `execute` não escreveu em arquivo nenhum, ou
+          // escreveu exatamente o que já estava lá. Nos dois casos responder
+          // `ok` seria o "responde ok e não grava" que esta ferramenta existe
+          // pra não fazer. Erro explícito, com o nível que produziu o nada.
+          throw new Error(`a edição de nível ${d.level} não produziu mudança em nenhum arquivo`)
         }
 
         // A MESMA frase serve de mensagem de commit e de descrição do passo
@@ -483,8 +591,9 @@ export async function serve(opts: ServeOptions): Promise<PincelServer> {
         let avisoGit: string | undefined
         if (usarGit) {
           try {
-            // UM commit, com todos os arquivos que esta edição tocou.
-            commitEdit(dir, [...alterados.keys()], `pincel: ${descricao}`)
+            // UM commit, com todos os arquivos que esta edição REALMENTE
+            // gravou (os idênticos ao original ficaram de fora acima).
+            commitEdit(dir, paraGravar.map(a => a.arquivo), `pincel: ${descricao}`)
           } catch (e) {
             avisoGit = `edição salva, mas o commit do git falhou: ${e instanceof Error ? e.message : String(e)}`
           }

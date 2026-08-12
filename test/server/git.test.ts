@@ -97,9 +97,9 @@ describe('git', () => {
 
     // pré-condição: a árvore está limpa (a edição já foi commitada), então o
     // diff seco NÃO mostraria nada — é isso que a base resolve.
-    expect(diffSince(dir, 'index.html', null).trim()).toBe('')
+    expect(diffSince(dir, ['index.html'], null).trim()).toBe('')
 
-    const diff = diffSince(dir, 'index.html', base)
+    const diff = diffSince(dir, ['index.html'], base)
     expect(diff).toContain('+<!-- edição da sessão -->')
     expect(diff).toContain('index.html')
   })
@@ -113,14 +113,14 @@ describe('git', () => {
     appendFileSync(join(dir, 'index.html'), '\n<!-- segunda -->')
     commitEdit(dir, ['index.html'], 'pincel: 2')
 
-    const diff = diffSince(dir, 'index.html', base)
+    const diff = diffSince(dir, ['index.html'], base)
     expect(diff).toContain('+<!-- primeira -->')
     expect(diff).toContain('+<!-- segunda -->')
   })
 
   it('diffSince é vazio quando nada mudou desde a base — resposta honesta, não erro', () => {
     initRepo(dir)
-    expect(diffSince(dir, 'index.html', headSha(dir)).trim()).toBe('')
+    expect(diffSince(dir, ['index.html'], headSha(dir)).trim()).toBe('')
   })
 
   it('commita apenas o arquivo editado, não outros modificados na pasta', () => {
