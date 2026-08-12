@@ -1646,6 +1646,132 @@ describe.skipIf(!chromePath)('aceitação em Chrome real — "Ver alterações" 
   }, 30_000)
 })
 
+/**
+ * O CRITÉRIO DO MILESTONE M5 em Chrome real: o documento do design system —
+ * `index.html` sem NENHUM `<style>`, CSS em `tokens.css` + `components.css`,
+ * mais um `<link>` remoto do Google Fonts.
+ *
+ * Os testes de servidor provam a mecânica da gravação; estes provam que o
+ * caminho INTEIRO funciona no navegador: a página carrega com o CSS externo,
+ * o overlay monta, o clique seleciona, a tecla grava — e o que muda no disco
+ * é SÓ a folha que governa o elemento.
+ */
+describe.skipIf(!chromePath)('aceitação em Chrome real — M5: HTML sem <style>, CSS em folha externa', () => {
+  let dir: string
+  let file: string
+  let tokens: string
+  let components: string
+  let server: PincelServer
+  let chrome: ChromeHandle
+  let cdp: CdpConnection
+  const limpeza: Array<() => void | Promise<void>> = []
+
+  const FIXTURE_EXTERNO = fileURLToPath(new URL('./fixtures/externo', import.meta.url))
+
+  beforeAll(async () => {
+    if (!chromePath) return
+
+    dir = mkdtempSync(join(tmpdir(), 'pincel-chrome-externo-'))
+    limpeza.push(() => rmSync(dir, { recursive: true, force: true }))
+
+    file = join(dir, 'index.html')
+    tokens = join(dir, 'tokens.css')
+    components = join(dir, 'components.css')
+    for (const nome of ['index.html', 'tokens.css', 'components.css']) {
+      copyFileSync(join(FIXTURE_EXTERNO, nome), join(dir, nome))
+    }
+
+    const overlayScript = await bundleOverlay()
+    server = await serve({ file, overlayScript, useGit: false })
+    limpeza.push(() => server.close())
+
+    const userDataDir = mkdtempSync(join(tmpdir(), 'pincel-chrome-externo-profile-'))
+    limpeza.push(() => rmSync(userDataDir, { recursive: true, force: true }))
+
+    const url = `http://localhost:${server.port}`
+    chrome = await launchHeadlessChrome(chromePath, userDataDir, url)
+    limpeza.push(() => chrome.close())
+
+    cdp = await connectToTab(chrome.port, url)
+    limpeza.push(() => cdp.close())
+
+    await cdp.send('Runtime.enable')
+    await cdp.send('Page.enable')
+    await cdp.send('Emulation.setDeviceMetricsOverride', {
+      width: 1280, height: 800, deviceScaleFactor: 1, mobile: false,
+    })
+    await waitFor(
+      () => evaluate<boolean>(cdp, `typeof window.__ZK_RULES !== 'undefined'`),
+      { message: '__ZK_RULES nunca apareceu — a página/overlay não terminou de carregar' },
+    )
+  }, 30_000)
+
+  afterAll(async () => {
+    for (const tarefa of [...limpeza].reverse()) {
+      try { await tarefa() } catch { /* limpeza best-effort: nunca mascara o erro real do teste */ }
+    }
+  })
+
+  const textoDaFaixa = (): Promise<string> => evaluate<string>(cdp, `
+    (() => { const h = ${ACHAR_HOST}; return h.shadowRoot.querySelector('.zk-estado').textContent; })()
+  `)
+
+  it('a barra informa que existe 1 folha que ela não enxerga (a remota do Google Fonts)', async () => {
+    const texto = await textoDaFaixa()
+
+    expect(texto).toContain('index.html')
+    expect(texto).toContain('1 folha de estilo não é sua')
+    // é UMA, não duas: as duas folhas locais são enxergadas normalmente
+    expect(texto).not.toContain('2 folhas')
+  }, 20_000)
+
+  it('clicar no título e apertar ArrowUp grava em components.css — index.html e tokens.css ficam byte a byte idênticos', async () => {
+    // as regras das DUAS folhas locais chegaram ao cliente
+    const seletores = await evaluate<string[]>(cdp, `window.__ZK_RULES.map(r => r.selector)`)
+    expect(seletores).toContain('body')      // tokens.css
+    expect(seletores).toContain('.titulo')   // components.css
+
+    const htmlAntes = readFileSync(file, 'utf8')
+    const tokensAntes = readFileSync(tokens, 'utf8')
+    const componentsAntes = readFileSync(components, 'utf8')
+    expect(componentsAntes).toContain('font-size: 32px;')
+
+    await scrollIntoViewAndSettle(cdp, '.titulo')
+    const ponto = await evaluate<{ x: number; y: number } | null>(cdp, RETANGULO_DE('.titulo'))
+    expect(ponto, 'não achei o .titulo na página servida').not.toBeNull()
+    if (!ponto) return
+
+    await clickAt(cdp, ponto.x, ponto.y)
+    await waitFor(
+      () => evaluate<boolean>(cdp, `
+        (() => {
+          const p = ${ACHAR_HOST}.shadowRoot.querySelector('.painel');
+          return !!(p && p.textContent.includes('.titulo'));
+        })()
+      `),
+      { message: 'o painel nunca mostrou a seleção do .titulo depois do clique' },
+    )
+
+    await pressKey(cdp, 'ArrowUp')
+
+    const componentsDepois = await waitFor(
+      () => { const atual = readFileSync(components, 'utf8'); return atual === componentsAntes ? null : atual },
+      { message: 'o ArrowUp nunca gravou nada em components.css' },
+    )
+
+    // a folha que governa o elemento mudou, e mudou no lugar certo
+    expect(componentsDepois).not.toContain('font-size: 32px;')
+    expect(componentsDepois).toMatch(/\.titulo \{\n  font-size: \d+(\.\d+)?px;/)
+    // e nada de carimbo do servidor vazou pro arquivo do usuário
+    expect(componentsDepois).not.toContain('data-zk-id')
+
+    // os outros dois arquivos não foram tocados — byte a byte
+    expect(readFileSync(file, 'utf8')).toBe(htmlAntes)
+    expect(readFileSync(tokens, 'utf8')).toBe(tokensAntes)
+  }, 30_000)
+})
+
+
 // Sem Chrome/Chromium instalado, `describe.skipIf` acima já pula a suíte
 // inteira (aparece como "skipped" no relatório, com o nome descritivo da
 // suíte — não como falha nem como "sumiu"). Ver findChrome() em
