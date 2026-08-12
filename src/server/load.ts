@@ -65,6 +65,7 @@ const mapaMotivo: Record<FolhaIgnorada['motivo'], string> = {
   'fora-da-pasta': 'fora da pasta do HTML',
   inexistente: 'arquivo não encontrado',
   ilegivel: 'não deu para ler ou não é CSS válido',
+  'auto-referencia': 'aponta para o próprio HTML',
 }
 
 /**

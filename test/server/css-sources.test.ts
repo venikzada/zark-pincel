@@ -1,6 +1,6 @@
 // test/server/css-sources.test.ts
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
-import { mkdtempSync, rmSync, writeFileSync, mkdirSync, symlinkSync, realpathSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync, mkdirSync, symlinkSync, realpathSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import * as parse5 from 'parse5'
@@ -10,6 +10,14 @@ import { descobrirFontes } from '../../src/server/css-sources.js'
 let dir = ''
 beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'fontes-')) })
 afterEach(() => { rmSync(dir, { recursive: true, force: true }) })
+
+// Detecção ÚNICA, fora dos testes: em CI Linux com filesystem case-sensitive
+// (ext4 comum) o teste 2 (caixa do nome) não tem cenário — `tokens.css` e
+// `Tokens.css` são arquivos DIFERENTES, então não há bug a reproduzir.
+const dirSonda = mkdtempSync(join(tmpdir(), 'sonda-caixa-'))
+writeFileSync(join(dirSonda, 'Sonda.txt'), 'x', 'utf8')
+const FS_SENSIVEL_A_CAIXA = !existsSync(join(dirSonda, 'sonda.txt'))
+rmSync(dirSonda, { recursive: true, force: true })
 
 /** Escreve o HTML e os .css auxiliares, e devolve o que `descobrirFontes` viu. */
 function descobrir(html: string, arquivos: Record<string, string> = {}) {
@@ -175,10 +183,15 @@ describe('descobrirFontes', () => {
 </head><body></body></html>`
     const { fontes, ignoradas } = descobrir(html, { 'base.css': '.j{}' })
 
+    // Contagem revista na Task 2: os dois hrefs resolvem pro MESMO arquivo
+    // real, então o dedupe (regra 1) os unifica numa fonte só — os dois
+    // continuam achados (não vão pra `ignoradas`, que segue vazio), só que
+    // agora coalescidos, exatamente para fechar o update perdido que duas
+    // fontes do mesmo arquivo causariam. O propósito original do teste
+    // (query/fragmento não impedem achar o arquivo) continua intacto.
     expect(ignoradas).toHaveLength(0)
-    expect(fontes).toHaveLength(2)
+    expect(fontes).toHaveLength(1)
     expect(fontes[0]?.arquivo).toBe(realpathSync(join(dir, 'base.css')))
-    expect(fontes[1]?.arquivo).toBe(realpathSync(join(dir, 'base.css')))
   })
 
   it('IMPORTANT: diretório existente não vira arquivo — cai em inexistente', () => {
@@ -280,5 +293,89 @@ describe('descobrirFontes', () => {
     const { fontes, ignoradas } = descobrir('<html><head></head><body></body></html>')
     expect(fontes).toHaveLength(0)
     expect(ignoradas).toHaveLength(0)
+  })
+
+  it('dedupe: TRÊS hrefs diferentes pro MESMO arquivo viram uma única fonte, com a ordem da primeira', () => {
+    // "a.css", "./a.css" e "sub/../a.css" resolvem pro mesmo arquivo real.
+    // Sem dedupe, viram três `FonteCss` com `root` distintos — editar duas
+    // delas em roots diferentes é update perdido garantido.
+    const html = `<html><head>
+<link rel="stylesheet" href="a.css">
+<link rel="stylesheet" href="./a.css">
+<link rel="stylesheet" href="sub/../a.css">
+<style>.z{}</style>
+</head><body></body></html>`
+    const { fontes, ignoradas } = descobrir(html, { 'a.css': '.a{}' })
+
+    expect(fontes).toHaveLength(2) // a fonte de a.css (deduplicada) + o <style>
+    expect(fontes[0]?.tipo).toBe('arquivo')
+    expect(fontes[0]?.arquivo).toBe(realpathSync(join(dir, 'a.css')))
+    expect(fontes[0]?.ordem).toBe(0)
+    expect(fontes[1]?.tipo).toBe('inline')
+    expect(fontes[1]?.ordem).toBe(1)
+    expect(ignoradas).toHaveLength(0)
+  })
+
+  ;(FS_SENSIVEL_A_CAIXA ? it.skip : it)(
+    'macOS: `Tokens.css` no disco e href="tokens.css" no HTML → `arquivo` traz o nome REAL (`Tokens.css`)',
+    () => {
+      // `realpathSync` não canoniza caixa: pedir "tokens.css" quando o disco
+      // tem "Tokens.css" devolve "tokens.css" de volta, sem erro. Gravar em
+      // cima disso faz o `rename` da escrita atômica RENOMEAR o arquivo do
+      // usuário — e a página quebra num deploy Linux (case-sensitive).
+      const html = '<html><head><link rel="stylesheet" href="tokens.css"></head><body></body></html>'
+      const { fontes, ignoradas } = descobrir(html, { 'Tokens.css': ':root { --x: 1px }' })
+
+      expect(ignoradas).toHaveLength(0)
+      expect(fontes).toHaveLength(1)
+      expect(fontes[0]?.arquivo).toBe(realpathSync(join(dir, 'Tokens.css')))
+    },
+  )
+
+  it('auto-referência: href="index.html" aponta pro próprio HTML e é recusado', () => {
+    // <link rel="stylesheet" href="index.html"> sem a recusa viraria uma
+    // fonte com `base: 0` e `css` = o HTML inteiro.
+    const html = '<html><head><link rel="stylesheet" href="index.html"></head><body></body></html>'
+    const { fontes, ignoradas } = descobrir(html)
+
+    expect(fontes).toHaveLength(0)
+    expect(ignoradas).toEqual([{ href: 'index.html', motivo: 'auto-referencia' }])
+  })
+
+  it('<base href="assets/"> relativo: href="tokens.css" resolve para assets/tokens.css, não para a raiz', () => {
+    const html = `<html><head>
+<base href="assets/">
+<link rel="stylesheet" href="tokens.css">
+</head><body></body></html>`
+    const { fontes, ignoradas } = descobrir(html, { 'assets/tokens.css': ':root{}' })
+
+    expect(ignoradas).toHaveLength(0)
+    expect(fontes).toHaveLength(1)
+    expect(fontes[0]?.arquivo).toBe(realpathSync(join(dir, 'assets', 'tokens.css')))
+  })
+
+  it('<base href="https://cdn/"> absoluto: folhas relativas viram fora-da-pasta, sem tentar ler o disco', () => {
+    // Existe um "tokens.css" na raiz — se a ferramenta "adivinhasse" a pasta
+    // do HTML como fallback, ela acharia esse arquivo ERRADO (o navegador
+    // nunca o carregaria, porque a base é remota) e gravaria nele por engano.
+    const html = `<html><head>
+<base href="https://cdn.exemplo.com/">
+<link rel="stylesheet" href="tokens.css">
+</head><body></body></html>`
+    const { fontes, ignoradas } = descobrir(html, { 'tokens.css': ':root{}' })
+
+    expect(fontes).toHaveLength(0)
+    expect(ignoradas).toEqual([{ href: 'tokens.css', motivo: 'fora-da-pasta' }])
+  })
+
+  it('regressão: documento SEM <base> continua resolvendo hrefs relativos a partir da pasta do HTML', () => {
+    const html = `<html><head>
+<link rel="stylesheet" href="tokens.css">
+</head><body></body></html>`
+    const { fontes, ignoradas } = descobrir(html, { 'tokens.css': ':root{}' })
+
+    expect(ignoradas).toHaveLength(0)
+    expect(fontes).toHaveLength(1)
+    expect(fontes[0]?.arquivo).toBe(realpathSync(join(dir, 'tokens.css')))
   })
 })
