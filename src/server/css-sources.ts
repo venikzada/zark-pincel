@@ -142,6 +142,70 @@ function nomeRealDoArquivo(caminho: string, cacheDiretorios: Map<string, string[
   return nomeReal && nomeReal !== nomeAlvo ? join(pasta, nomeReal) : caminho
 }
 
+/** Resultado de `resolverCaminhoContido` — ver ali. */
+export type ResultadoContencao =
+  | { ok: true; caminho: string; tamanho: number }
+  | { ok: false; motivo: 'fora-da-pasta' | 'inexistente' }
+
+/**
+ * A ÚNICA implementação da contenção de caminho desta ferramenta: resolve
+ * `alvo` (já resolvido LEXICALMENTE, via `resolve()`, contra `pastaBase`) e
+ * devolve o caminho REAL do arquivo se — e só se — ele existir, for um
+ * arquivo comum, e estiver DENTRO de `pastaBase`. Usada tanto pela descoberta
+ * de CSS (`descobrirFontes`, abaixo) quanto pela rota de arquivo estático
+ * (imagem, JS, fonte...) em `serve.ts` — nenhuma das duas reimplementa a
+ * regra; a hora em que duas cópias divergissem seria a hora em que
+ * `GET /../../etc/passwd` passaria por uma das portas.
+ *
+ * Duas camadas, nesta ordem:
+ *
+ * 1) Contenção LEXICAL — pega travessia (`..`) mesmo quando o arquivo nem
+ *    existe, sem seguir link nenhum. `+ sep` evita que "/projeto-outro" passe
+ *    como se estivesse dentro de "/projeto" (um `startsWith` cru aceitaria).
+ *
+ * 2) Contenção REAL — `resolve()` é só lexical, então um symlink DENTRO da
+ *    pasta apontando pra fora passaria na camada 1. `realpathSync` segue os
+ *    links de verdade; se estourar (link quebrado, permissão, arquivo que
+ *    sumiu entre o `existsSync` e agora — o caso de uso declarado da
+ *    ferramenta é um agente de IA reescrevendo a pasta em paralelo), vira
+ *    `inexistente` em vez de estourar pra quem chamou.
+ *
+ * `nomeRealDoArquivo` corrige a CAIXA do resultado (ver ali) ANTES da
+ * comparação final — sem isso, `realpathSync` devolveria a caixa do pedido
+ * num filesystem case-insensitive (macOS/Windows), nunca a do disco, e a
+ * comparação com `pastaBaseReal` (que tem a caixa real) furaria por engano.
+ *
+ * `statSync` fica no MESMO `try` do `realpathSync` de propósito: entre o
+ * `existsSync` (camada 1) e aqui o arquivo pode sumir, e um ENOENT neste
+ * `stat` também deve virar `inexistente`, nunca escapar como exceção.
+ */
+export function resolverCaminhoContido(
+  pastaBase: string,
+  pastaBaseReal: string,
+  alvo: string,
+  cacheDiretorios: Map<string, string[] | null>,
+): ResultadoContencao {
+  const contidoLexical = alvo === pastaBase || alvo.startsWith(pastaBase + sep)
+  if (!contidoLexical) return { ok: false, motivo: 'fora-da-pasta' }
+
+  if (!existsSync(alvo)) return { ok: false, motivo: 'inexistente' }
+
+  try {
+    let alvoReal = realpathSync(alvo)
+    alvoReal = nomeRealDoArquivo(alvoReal, cacheDiretorios)
+
+    const contidoReal = alvoReal === pastaBaseReal || alvoReal.startsWith(pastaBaseReal + sep)
+    if (!contidoReal) return { ok: false, motivo: 'fora-da-pasta' }
+
+    const info = statSync(alvoReal)
+    if (!info.isFile()) return { ok: false, motivo: 'inexistente' } // diretório não é arquivo servível
+
+    return { ok: true, caminho: alvoReal, tamanho: info.size }
+  } catch {
+    return { ok: false, motivo: 'inexistente' }
+  }
+}
+
 /**
  * Descobre quais `<style>`/`<link>` do documento são folhas de CSS editáveis.
  * `html` não é fatiado aqui: os offsets de `<style>` vêm de `sourceCodeLocation`
@@ -277,65 +341,26 @@ export function descobrirFontes(doc: unknown, _html: string, arquivoHtml: string
     const hrefSemQueryOuFragmento = href.replace(/[?#].*$/, '')
     const alvo = resolve(pastaResolucao, hrefSemQueryOuFragmento)
 
-    // 1) Contenção LEXICAL primeiro — pega travessia (`..`) mesmo quando o
-    // arquivo nem existe, sem precisar seguir link nenhum. `+ sep` evita que
-    // "/projeto-outro" passe como se estivesse dentro de "/projeto".
-    const contidoLexical = alvo === pastaHtml || alvo.startsWith(pastaHtml + sep)
-    if (!contidoLexical) {
-      ignoradas.push({ href, motivo: 'fora-da-pasta' })
+    // Contenção lexical + real (symlink, travessia, caixa) — a MESMA regra
+    // que a rota de arquivo estático usa, via `resolverCaminhoContido`
+    // (ver ali; nenhuma segunda implementação desta checagem).
+    const resultado = resolverCaminhoContido(pastaHtml, pastaHtmlReal, alvo, cacheDiretorios)
+    if (!resultado.ok) {
+      ignoradas.push({ href, motivo: resultado.motivo })
       continue
     }
+    const alvoReal = resultado.caminho
+    const tamanho = resultado.tamanho
 
-    if (!existsSync(alvo)) {
-      ignoradas.push({ href, motivo: 'inexistente' })
-      continue
-    }
-
-    // 2) Contenção REAL — `resolve()` é só lexical, então um symlink DENTRO
-    // da pasta apontando pra fora passaria na checagem acima. `realpathSync`
-    // segue os links de verdade; se estourar (link quebrado, permissão),
-    // trata como arquivo inexistente em vez de derrubar a descoberta.
-    // O `statSync` fica no MESMO `try`: entre o `existsSync` acima e ele o
-    // arquivo pode sumir (um agente de IA reescrevendo a pasta em paralelo é
-    // o caso de uso declarado da ferramenta), e um ENOENT aqui derrubaria a
-    // descoberta inteira — logo, o documento inteiro — por causa de UMA folha.
-    let alvoReal: string
-    let tamanho: number
-    try {
-      alvoReal = realpathSync(alvo)
-
-      // Nome real no disco (caixa correta) — ANTES de qualquer comparação.
-      // `realpathSync` não canoniza caixa (ver `nomeRealDoArquivo`), então
-      // sem isto um `href="INDEX.HTML"` num macOS/Windows (case-insensitive)
-      // furaria tanto a contenção quanto a guarda de auto-referência logo
-      // abaixo: `alvoReal` ficaria com a caixa do HREF, nunca batendo com
-      // `pastaHtmlReal`/`arquivoHtmlReal` (que têm a caixa real do disco) —
-      // mesmo apontando, de fato, pro MESMO arquivo.
-      alvoReal = nomeRealDoArquivo(alvoReal, cacheDiretorios)
-
-      const contidoReal = alvoReal === pastaHtmlReal || alvoReal.startsWith(pastaHtmlReal + sep)
-      if (!contidoReal) {
-        ignoradas.push({ href, motivo: 'fora-da-pasta' })
-        continue
-      }
-
-      // Auto-referência: <link href="index.html"> (ou equivalente via
-      // symlink/travessia/caixa) resolve pro próprio HTML. Aceitar isso
-      // criaria uma fonte com `base: 0` e `css` = o documento inteiro.
-      if (alvoReal === arquivoHtmlReal) {
-        ignoradas.push({ href, motivo: 'auto-referencia' })
-        continue
-      }
-
-      const info = statSync(alvoReal)
-      if (!info.isFile()) {
-        // Diretório (ex.: href="assets/") não é uma folha de CSS.
-        ignoradas.push({ href, motivo: 'inexistente' })
-        continue
-      }
-      tamanho = info.size
-    } catch {
-      ignoradas.push({ href, motivo: 'inexistente' })
+    // Auto-referência: <link href="index.html"> (ou equivalente via
+    // symlink/travessia/caixa) resolve pro próprio HTML. Aceitar isso
+    // criaria uma fonte com `base: 0` e `css` = o documento inteiro.
+    // `resolverCaminhoContido` já corrigiu a caixa de `alvoReal` (via
+    // `nomeRealDoArquivo`) antes de devolvê-lo — sem isso um
+    // `href="INDEX.HTML"` num macOS/Windows furaria esta guarda mesmo
+    // apontando, de fato, pro mesmo arquivo que `arquivoHtmlReal`.
+    if (alvoReal === arquivoHtmlReal) {
+      ignoradas.push({ href, motivo: 'auto-referencia' })
       continue
     }
 

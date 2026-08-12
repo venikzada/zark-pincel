@@ -1,8 +1,9 @@
 import { createServer, type Server } from 'node:http'
-import { readFileSync } from 'node:fs'
-import { dirname, basename, relative, isAbsolute, sep } from 'node:path'
+import { readFileSync, realpathSync } from 'node:fs'
+import { dirname, basename, relative, isAbsolute, resolve, extname, sep } from 'node:path'
 import { WebSocketServer } from 'ws'
 import { load, arquivoDoDocumento, type DocContext, type FonteCss } from './load.js'
+import { resolverCaminhoContido } from './css-sources.js'
 import { stamp } from './stamp.js'
 import { Editor } from './apply.js'
 import { decide, execute, type PatchRequest } from './policy.js'
@@ -257,6 +258,86 @@ function folhaDaUrl(ctx: DocContext, url: string | undefined): FonteCss | null {
 }
 
 /**
+ * Tabela pequena e explícita: extensão conhecida → content-type. Extensão
+ * fora daqui vira `application/octet-stream` — NUNCA `text/html`, que faria
+ * o navegador tentar abrir o arquivo (uma fonte, um binário) como página.
+ */
+const TIPO_POR_EXTENSAO: Record<string, string> = {
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  gif: 'image/gif',
+  svg: 'image/svg+xml',
+  webp: 'image/webp',
+  avif: 'image/avif',
+  ico: 'image/x-icon',
+  js: 'text/javascript; charset=utf-8',
+  mjs: 'text/javascript; charset=utf-8',
+  woff: 'font/woff',
+  woff2: 'font/woff2',
+  ttf: 'font/ttf',
+  otf: 'font/otf',
+  json: 'application/json; charset=utf-8',
+}
+
+function tipoPorExtensao(caminho: string): string {
+  const ext = extname(caminho).slice(1).toLowerCase()
+  return TIPO_POR_EXTENSAO[ext] ?? 'application/octet-stream'
+}
+
+/**
+ * Resolve a URL pedida contra a pasta do HTML e devolve o caminho REAL de um
+ * arquivo ESTÁTICO do projeto (imagem, JS, fonte, o que houver) — ou `null`,
+ * e aí o pedido cai no comportamento de sempre (o HTML carimbado).
+ *
+ * Antes disto, QUALQUER arquivo que não fosse uma folha `.css` registrada
+ * recebia o HTML carimbado como resposta: o usuário abria o projeto e via a
+ * própria logo quebrada — mesma classe de defeito que a rota de CSS já
+ * corrigiu, e pela mesma razão (o navegador aplica um layout que não é o do
+ * usuário, muda o que é clicável, muda onde ele acha que está mexendo).
+ *
+ * A contenção é a MESMA de `descobrirFontes` (`resolverCaminhoContido`, em
+ * css-sources.ts) — lexical primeiro, depois real via `realpathSync`. Nenhuma
+ * segunda implementação da regra: é ela quem decide qual arquivo do disco vai
+ * pra rede, e duas cópias divergindo é a hora em que uma travessia passaria.
+ *
+ * Nunca serve o próprio HTML por esta rota: ele tem tratamento próprio (o
+ * carimbo, com overlay e `__ZK_RULES`) — os bytes crus do arquivo não têm
+ * nada disso, e o cliente perderia o zkId/script do editor.
+ */
+function arquivoEstaticoDaUrl(ctx: DocContext, url: string | undefined): string | null {
+  if (!ctx.arquivoHtml || url === undefined) return null
+
+  const semQueryNemFragmento = url.replace(/[?#].*$/, '')
+  if (!semQueryNemFragmento.startsWith('/')) return null
+
+  let caminhoPedido: string
+  try {
+    // Mesma razão da rota de CSS: `%` solto (URL malformada) lança, e a
+    // resposta vira o HTML de sempre.
+    caminhoPedido = decodeURIComponent(semQueryNemFragmento.slice(1))
+  } catch {
+    return null
+  }
+  if (!caminhoPedido) return null // "/" — é a própria página, não um arquivo
+
+  const pastaHtml = dirname(ctx.arquivoHtml)
+  let pastaHtmlReal: string
+  try {
+    pastaHtmlReal = realpathSync(pastaHtml)
+  } catch {
+    return null
+  }
+
+  const alvo = resolve(pastaHtml, caminhoPedido)
+  const resultado = resolverCaminhoContido(pastaHtml, pastaHtmlReal, alvo, new Map())
+  if (!resultado.ok) return null
+  if (resultado.caminho === ctx.arquivoHtml) return null // o próprio HTML — rota própria, não esta
+
+  return resultado.caminho
+}
+
+/**
  * Todos os arquivos que ESTA SESSÃO pode ter gravado: o HTML e cada folha
  * externa do documento. É a lista que "Ver alterações" compara — uma edição
  * que caiu inteira no `components.css` não encosta no HTML, e perguntar só
@@ -307,6 +388,22 @@ export async function serve(opts: ServeOptions): Promise<PincelServer> {
       res.writeHead(200, { 'content-type': 'text/css; charset=utf-8', 'cache-control': 'no-store' })
       res.end(folha.textoDoArquivo)
       return
+    }
+
+    // Qualquer outro arquivo do projeto: imagem, JS, fonte. Lido do disco
+    // (não de `ctx`, que só guarda CSS) — a contenção já garantiu que está
+    // dentro da pasta do HTML antes de chegar aqui.
+    const estatico = arquivoEstaticoDaUrl(ctx, req.url)
+    if (estatico) {
+      try {
+        const bytes = readFileSync(estatico)
+        res.writeHead(200, { 'content-type': tipoPorExtensao(estatico), 'cache-control': 'no-store' })
+        res.end(bytes)
+        return
+      } catch {
+        // Sumiu entre a checagem e a leitura (corrida) — cai no
+        // comportamento de sempre, nunca numa resposta quebrada.
+      }
     }
 
     const { html } = stamp(ctx, opts.overlayScript, arquivoEditado)
