@@ -80,21 +80,31 @@ const ESQUEMA_REMOTO = /^([a-zA-Z][a-zA-Z0-9+.-]*:|\/\/)/
  *
  * `readdirSync` da pasta é a única forma confiável de saber o nome real: ele
  * lista os arquivos como o sistema operacional os enxerga, caixa incluída.
+ *
+ * `cacheDiretorios` evita listar a MESMA pasta uma vez por `<link>`: um
+ * projeto com vários `<link>` na mesma pasta de assets faria uma
+ * `readdirSync` por link em vez de uma por pasta. `null` no cache marca
+ * "pasta ilegível" (evita repetir o `try`/`catch` fracassado também).
  */
-function nomeRealDoArquivo(caminho: string): string {
+function nomeRealDoArquivo(caminho: string, cacheDiretorios: Map<string, string[] | null>): string {
   const pasta = dirname(caminho)
   const nomeAlvo = basename(caminho)
-  try {
-    const entradas = readdirSync(pasta)
-    const nomeReal = entradas.find(e => e.toLowerCase() === nomeAlvo.toLowerCase())
-    if (nomeReal && nomeReal !== nomeAlvo) {
-      return join(pasta, nomeReal)
+
+  let entradas = cacheDiretorios.get(pasta)
+  if (entradas === undefined) {
+    try {
+      entradas = readdirSync(pasta)
+    } catch {
+      // Pasta sumiu ou ficou ilegível entre o `stat` e agora — mantém o
+      // caminho que já temos; a leitura de verdade (load.ts) lida com isso.
+      entradas = null
     }
-  } catch {
-    // Pasta sumiu ou ficou ilegível entre o `stat` e agora — mantém o
-    // caminho que já temos; a leitura de verdade (load.ts) lida com isso.
+    cacheDiretorios.set(pasta, entradas)
   }
-  return caminho
+  if (!entradas) return caminho
+
+  const nomeReal = entradas.find(e => e.toLowerCase() === nomeAlvo.toLowerCase())
+  return nomeReal && nomeReal !== nomeAlvo ? join(pasta, nomeReal) : caminho
 }
 
 /**
@@ -136,21 +146,27 @@ export function descobrirFontes(doc: unknown, _html: string, arquivoHtml: string
     arquivoHtmlReal = arquivoHtml
   }
 
-  // <base href>: só o PRIMEIRO elemento com href conta (regra do HTML) — os
-  // demais são ignorados, apareçam antes ou depois dos <link> no documento.
+  // <base href>: pela spec HTML, o PRIMEIRO elemento que TEM o atributo
+  // `href` fixa a base — mesmo que o valor seja vazio (`<base href="">`
+  // conta e trava a busca; `<base>` sem o atributo não conta, e a busca
+  // segue pro próximo). Filtrar por "não-vazio" pularia um `<base href="">`
+  // e deixaria um `<base href="assets/">` seguinte vencer por engano — o
+  // navegador nunca faria isso, porque já parou no primeiro.
   const nosBase = CSSselect.selectAll('base', doc as never) as unknown as NoDeFolha[]
   const nosBaseOrdenados = [...nosBase].sort((a, b) => {
     const oa = a.sourceCodeLocation?.startTag.startOffset ?? 0
     const ob = b.sourceCodeLocation?.startTag.startOffset ?? 0
     return oa - ob
   })
-  const baseHref = nosBaseOrdenados.find(n => (n.attribs?.href ?? '').trim() !== '')?.attribs?.href?.trim()
+  const baseHref = nosBaseOrdenados.find(n => n.attribs?.href !== undefined)?.attribs?.href?.trim()
 
   // Pasta a partir da qual um href RELATIVO de <link> é resolvido. Sem
-  // <base>, é a pasta do HTML (comportamento de sempre). Com <base
-  // href="assets/">, o navegador resolve os hrefs relativos dentro de
-  // "assets/" — resolver do jeito antigo (a partir da pasta do HTML) levaria
-  // a ferramenta a gravar no arquivo ERRADO sempre que os dois existirem.
+  // <base> (ou com `<base href="">`, que equivale a "sem override" — a
+  // base vazia resolve pra própria pasta do documento), é a pasta do HTML
+  // (comportamento de sempre). Com <base href="assets/">, o navegador
+  // resolve os hrefs relativos dentro de "assets/" — resolver do jeito
+  // antigo (a partir da pasta do HTML) levaria a ferramenta a gravar no
+  // arquivo ERRADO sempre que os dois existirem.
   //
   // Quando o <base> é remoto (`https://…`) ou aponta pra fora da pasta, não
   // há pasta de resolução segura: em vez de ADIVINHAR (voltar pra pasta do
@@ -159,7 +175,7 @@ export function descobrirFontes(doc: unknown, _html: string, arquivoHtml: string
   // HTML, nunca sobre a de <base>.
   let pastaResolucao = pastaHtml
   let baseInvalida = false
-  if (baseHref !== undefined) {
+  if (baseHref) {
     if (ESQUEMA_REMOTO.test(baseHref)) {
       baseInvalida = true
     } else {
@@ -182,6 +198,9 @@ export function descobrirFontes(doc: unknown, _html: string, arquivoHtml: string
   // sha da primeira, ou a sobrescreve). Mantém a PRIMEIRA ocorrência: é a
   // posição dela na cascata que vale.
   const arquivosVistos = new Set<string>()
+  // Cache de `readdirSync` por pasta, compartilhado por todas as folhas
+  // deste documento — ver `nomeRealDoArquivo`.
+  const cacheDiretorios = new Map<string, string[] | null>()
 
   for (const no of ordenados) {
     if (no.name === 'style') {
@@ -249,6 +268,15 @@ export function descobrirFontes(doc: unknown, _html: string, arquivoHtml: string
     try {
       alvoReal = realpathSync(alvo)
 
+      // Nome real no disco (caixa correta) — ANTES de qualquer comparação.
+      // `realpathSync` não canoniza caixa (ver `nomeRealDoArquivo`), então
+      // sem isto um `href="INDEX.HTML"` num macOS/Windows (case-insensitive)
+      // furaria tanto a contenção quanto a guarda de auto-referência logo
+      // abaixo: `alvoReal` ficaria com a caixa do HREF, nunca batendo com
+      // `pastaHtmlReal`/`arquivoHtmlReal` (que têm a caixa real do disco) —
+      // mesmo apontando, de fato, pro MESMO arquivo.
+      alvoReal = nomeRealDoArquivo(alvoReal, cacheDiretorios)
+
       const contidoReal = alvoReal === pastaHtmlReal || alvoReal.startsWith(pastaHtmlReal + sep)
       if (!contidoReal) {
         ignoradas.push({ href, motivo: 'fora-da-pasta' })
@@ -256,8 +284,8 @@ export function descobrirFontes(doc: unknown, _html: string, arquivoHtml: string
       }
 
       // Auto-referência: <link href="index.html"> (ou equivalente via
-      // symlink/travessia) resolve pro próprio HTML. Aceitar isso criaria
-      // uma fonte com `base: 0` e `css` = o documento inteiro.
+      // symlink/travessia/caixa) resolve pro próprio HTML. Aceitar isso
+      // criaria uma fonte com `base: 0` e `css` = o documento inteiro.
       if (alvoReal === arquivoHtmlReal) {
         ignoradas.push({ href, motivo: 'auto-referencia' })
         continue
@@ -270,9 +298,6 @@ export function descobrirFontes(doc: unknown, _html: string, arquivoHtml: string
         continue
       }
       tamanho = info.size
-
-      // Nome real no disco (caixa correta) — ver `nomeRealDoArquivo`.
-      alvoReal = nomeRealDoArquivo(alvoReal)
     } catch {
       ignoradas.push({ href, motivo: 'inexistente' })
       continue

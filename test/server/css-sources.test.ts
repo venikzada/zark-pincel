@@ -332,15 +332,35 @@ describe('descobrirFontes', () => {
     },
   )
 
-  it('auto-referência: href="index.html" aponta pro próprio HTML e é recusado', () => {
+  it('auto-referência: href="index.html" (mesma caixa) aponta pro próprio HTML e é recusado — regressão', () => {
     // <link rel="stylesheet" href="index.html"> sem a recusa viraria uma
-    // fonte com `base: 0` e `css` = o HTML inteiro.
+    // fonte com `base: 0` e `css` = o HTML inteiro. Contraparte de mesma
+    // caixa do teste de auto-referência COM caixa diferente logo abaixo —
+    // prova que a correção de nome real não quebrou o caso simples.
     const html = '<html><head><link rel="stylesheet" href="index.html"></head><body></body></html>'
     const { fontes, ignoradas } = descobrir(html)
 
     expect(fontes).toHaveLength(0)
     expect(ignoradas).toEqual([{ href: 'index.html', motivo: 'auto-referencia' }])
   })
+
+  ;(FS_SENSIVEL_A_CAIXA ? it.skip : it)(
+    'macOS: auto-referência com CAIXA DIFERENTE — href="INDEX.HTML" também aponta pro próprio HTML',
+    () => {
+      // `realpathSync` não canoniza caixa: sem corrigir a caixa de `alvoReal`
+      // ANTES de compará-lo com `arquivoHtmlReal`, "INDEX.HTML" nunca bateria
+      // com "index.html" — a guarda de auto-referência furaria, e nasceria
+      // uma fonte tipo 'arquivo' apontando pro próprio HTML (`base: 0`,
+      // `fim` = o documento inteiro).
+      const html = '<html><head><link rel="stylesheet" href="INDEX.HTML"><style>.a{}</style></head><body></body></html>'
+      const { fontes, ignoradas } = descobrir(html)
+
+      expect(ignoradas).toEqual([{ href: 'INDEX.HTML', motivo: 'auto-referencia' }])
+      expect(fontes.some(f => f.tipo === 'arquivo')).toBe(false)
+      expect(fontes).toHaveLength(1) // só o <style>
+      expect(fontes[0]?.tipo).toBe('inline')
+    },
+  )
 
   it('<base href="assets/"> relativo: href="tokens.css" resolve para assets/tokens.css, não para a raiz', () => {
     const html = `<html><head>
@@ -366,6 +386,26 @@ describe('descobrirFontes', () => {
 
     expect(fontes).toHaveLength(0)
     expect(ignoradas).toEqual([{ href: 'tokens.css', motivo: 'fora-da-pasta' }])
+  })
+
+  it('<base href=""> seguido de <base href="assets/">: o PRIMEIRO <base> com o atributo manda, mesmo vazio', () => {
+    // Pela spec HTML, um `<base href="">` já TRAVA a busca — mesmo com valor
+    // vazio, ele CONTA (tem o atributo) e o `<base href="assets/">` seguinte
+    // é ignorado. Filtrar por "href não-vazio" pularia o primeiro e deixaria
+    // o segundo vencer por engano, resolvendo hrefs relativos dentro de
+    // "assets/" quando o navegador resolveria a partir da pasta do HTML.
+    // Não existe `assets/tokens.css` neste teste — só o `tokens.css` na
+    // raiz — então, com o bug, a folha viraria 'inexistente' em vez de achada.
+    const html = `<html><head>
+<base href="">
+<base href="assets/">
+<link rel="stylesheet" href="tokens.css">
+</head><body></body></html>`
+    const { fontes, ignoradas } = descobrir(html, { 'tokens.css': ':root{}' })
+
+    expect(ignoradas).toHaveLength(0)
+    expect(fontes).toHaveLength(1)
+    expect(fontes[0]?.arquivo).toBe(realpathSync(join(dir, 'tokens.css')))
   })
 
   it('regressão: documento SEM <base> continua resolvendo hrefs relativos a partir da pasta do HTML', () => {
