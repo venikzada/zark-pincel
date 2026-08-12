@@ -100,6 +100,50 @@ describe('decide', () => {
     expect(duas.fontes).toHaveLength(2)
     expect(folhaParaRegraNova(duas)).toBe(duas.fontes[1])
   })
+
+  /**
+   * SVG exportado do Figma/Illustrator carrega o próprio `<style>`, e ele
+   * costuma ser o ÚLTIMO do documento — ou seja, venceria o critério de
+   * "última fonte em ordem" e a regra nova nasceria DENTRO DO GRÁFICO, onde
+   * ela não governa nada da página. Responderia `ok`, mudaria o arquivo, e a
+   * tela não mudaria.
+   */
+  const COM_SVG = `<html><head><style>.a{color:red}</style></head><body>
+<svg viewBox="0 0 10 10"><style>.cls-1{fill:#000}</style><path class="cls-1" d="M0 0"/></svg>
+<p class="solto">oi</p>
+</body></html>`
+
+  it('o `<style>` de dentro de um `<svg>` é lido, mas NÃO recebe regra nova — mesmo sendo o último do documento', () => {
+    const ctx = index(COM_SVG)
+
+    expect(ctx.fontes).toHaveLength(2)
+    expect(ctx.fontes[0]!.dentroDeSvg).toBe(false)
+    expect(ctx.fontes[1]!.dentroDeSvg).toBe(true)
+    // a de ORDEM MAIOR é a do svg — e mesmo assim quem recebe é a do <head>
+    expect(ctx.fontes[1]!.ordem).toBeGreaterThan(ctx.fontes[0]!.ordem)
+    expect(folhaParaRegraNova(ctx)).toBe(ctx.fontes[0])
+  })
+
+  it('nível 3 num documento com `<style>` no <head> e `<style>` dentro de `<svg>`: a regra nasce no do <head>', () => {
+    const ctx = index(COM_SVG)
+    const ed = new Editor(ctx)
+    const pedido: PatchRequest = {
+      kind: 'style', selector: '.solto', prop: 'color', value: 'blue',
+      media: null, targetSelector: '.solto', zkId: 0,
+    }
+    const d = decide(ctx, pedido)
+    expect(d.level).toBe(3)
+
+    execute(ed, ctx, pedido, d)
+    const out = ed.toString()
+
+    // a regra existe, uma vez só, e ANTES do `<svg>` — dentro do bloco do <head>
+    expect(out).toContain('.solto {')
+    expect(out.indexOf('.solto {')).toBeLessThan(out.indexOf('<svg'))
+    // o CSS do desenho ficou byte a byte como estava
+    expect(out).toContain('<style>.cls-1{fill:#000}</style>')
+    reparse(out)
+  })
 })
 
 describe('execute — o pipeline completo', () => {

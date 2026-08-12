@@ -7,13 +7,41 @@ import * as CSSselect from 'css-select'
  * parse5-htmlparser2-tree-adapter) entrega — mesmo padrão de `zkid.ts`:
  * atributos já resolvidos (`attribs`) e localização de origem do parse5.
  */
-interface NoDeFolha {
+/**
+ * Forma mínima "um nó com pai" — o bastante para caminhar até a raiz. Existe
+ * separada de `NoDeFolha` porque `load.ts` tem a própria forma de `<style>` e
+ * precisa da MESMA pergunta ("estou dentro de um `<svg>`?") sem duplicar a
+ * resposta.
+ */
+export interface NoComPai {
+  name?: string
+  parent?: NoComPai | null
+}
+
+interface NoDeFolha extends NoComPai {
   name: string
   attribs?: Record<string, string>
   sourceCodeLocation?: {
     startTag: { startOffset: number; endOffset: number }
     endTag?: { startOffset: number }
   }
+}
+
+/**
+ * O `<style>` está DENTRO de um `<svg>`. SVG exportado do Figma/Illustrator
+ * carrega o próprio `<style>` com as classes do desenho, e ele costuma ser o
+ * ÚLTIMO do documento em ordem — exatamente o critério que escolhe quem recebe
+ * uma regra nova. Sem esta marca, uma regra de nível 3 nasceria dentro do
+ * gráfico: o CSS de um SVG vale só para aquele SVG, então a regra não teria
+ * efeito nenhum na página e a ferramenta responderia `ok` mesmo assim.
+ */
+export function estaDentroDeSvg(no: NoComPai): boolean {
+  let atual = no.parent
+  while (atual) {
+    if (atual.name === 'svg') return true
+    atual = atual.parent
+  }
+  return false
 }
 
 export interface FonteDescoberta {
@@ -49,6 +77,13 @@ export interface FonteDescoberta {
   fim: number
   /** Posição no documento — decide quem vence empate de especificidade. */
   ordem: number
+  /**
+   * Fonte inline que vive dentro de um `<svg>` (ver `estaDentroDeSvg`). Ela
+   * continua sendo lida e editável — uma regra que JÁ existe lá é a regra que
+   * governa o desenho, e mudá-la funciona. O que ela não pode é RECEBER regra
+   * nova (ver `folhaParaRegraNova`). Sempre `false` para folha externa.
+   */
+  dentroDeSvg: boolean
 }
 
 export interface FolhaIgnorada {
@@ -213,6 +248,7 @@ export function descobrirFontes(doc: unknown, _html: string, arquivoHtml: string
         base: loc.startTag.endOffset,
         fim: loc.endTag.startOffset,
         ordem: fontes.length,
+        dentroDeSvg: estaDentroDeSvg(no),
       })
       continue
     }
@@ -314,6 +350,7 @@ export function descobrirFontes(doc: unknown, _html: string, arquivoHtml: string
       base: 0,
       fim: tamanho,
       ordem: fontes.length,
+      dentroDeSvg: false,
     })
   }
 

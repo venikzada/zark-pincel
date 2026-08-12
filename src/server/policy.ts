@@ -64,10 +64,19 @@ export type Scope = 'all' | 'only-this'
  * sobrescrita por qualquer regra igual da segunda (`components.css`) — a
  * ferramenta responderia `ok`, o arquivo mudaria de verdade, e a tela não
  * mudaria. `null` quando o documento não tem nenhuma folha editável.
+ *
+ * Fonte inline DENTRO de um `<svg>` fica de fora da disputa: um SVG exportado
+ * do Figma traz o próprio `<style>`, quase sempre no fim do documento — ou
+ * seja, ele venceria o critério de "última em ordem" e a regra nova nasceria
+ * dentro do gráfico. O CSS de um `<svg>` inline vale só para aquele desenho,
+ * então a regra não mudaria nada na página: de novo o `ok` que não se vê na
+ * tela. Ela continua editável (uma regra que já existe lá é a que governa o
+ * desenho); só não RECEBE regra nova.
  */
 export function folhaParaRegraNova(ctx: DocContext): FonteCss | null {
   let escolhida: FonteCss | null = null
   for (const f of ctx.fontes) {
+    if (f.dentroDeSvg) continue
     if (!escolhida || f.ordem > escolhida.ordem) escolhida = f
   }
   return escolhida

@@ -5,7 +5,7 @@ import * as parse5 from 'parse5'
 import { adapter as h2 } from 'parse5-htmlparser2-tree-adapter'
 import * as CSSselect from 'css-select'
 import postcss, { type Root, type Rule } from 'postcss'
-import { descobrirFontes, type FonteDescoberta, type FolhaIgnorada } from './css-sources.js'
+import { descobrirFontes, estaDentroDeSvg, type FonteDescoberta, type FolhaIgnorada, type NoComPai } from './css-sources.js'
 
 /** Uma folha de CSS editável (bloco `<style>` ou arquivo `.css` local). */
 export interface FonteCss {
@@ -23,6 +23,12 @@ export interface FonteCss {
   fim: number
   ordem: number
   root: Root
+  /**
+   * Fonte inline que vive dentro de um `<svg>` — ver `estaDentroDeSvg` em
+   * css-sources.ts. Editável como qualquer outra; só não recebe regra NOVA
+   * (`folhaParaRegraNova`).
+   */
+  dentroDeSvg: boolean
   /** sha do ARQUIVO inteiro onde esta fonte vive (não do trecho de CSS). */
   sha: string
   /** Texto integral do arquivo onde esta fonte vive. */
@@ -50,7 +56,7 @@ export interface DocContext {
   ignoradas: FolhaIgnorada[]
 }
 
-interface NoDeStyle {
+interface NoDeStyle extends NoComPai {
   name: string
   sourceCodeLocation?: {
     startTag: { startOffset: number; endOffset: number }
@@ -100,6 +106,7 @@ function fontesInline(doc: unknown): FonteDescoberta[] {
       base: loc.startTag.endOffset,
       fim: loc.endTag.startOffset,
       ordem: fontes.length,
+      dentroDeSvg: estaDentroDeSvg(no),
     })
   }
   return fontes
@@ -143,6 +150,7 @@ function construirFontes(
         base: f.base,
         fim: f.fim,
         ordem: f.ordem,
+        dentroDeSvg: f.dentroDeSvg,
         root: postcss.parse(css),
         sha: shaHtml,
         textoDoArquivo: html,
@@ -176,6 +184,7 @@ function construirFontes(
         base: f.base,
         fim,
         ordem: f.ordem,
+        dentroDeSvg: f.dentroDeSvg,
         root: postcss.parse(css),
         sha,
         textoDoArquivo: texto,
