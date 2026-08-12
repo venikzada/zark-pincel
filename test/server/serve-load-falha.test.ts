@@ -12,9 +12,11 @@ import WebSocket from 'ws'
  * memória).
  *
  * O primeiro teste provoca a falha DE VERDADE, sem simular nada: um agente
- * externo reescreve o HTML sem `<style>` — exatamente o que um agente faz ao
- * extrair o CSS para um arquivo externo — e o `load()` do caminho de
- * conflito, que roda dentro de um `catch`, é o que lança.
+ * externo reescreve o HTML apontando para um `estilo.css` que ele ainda não
+ * escreveu — o documento fica sem NENHUMA folha legível, e o `load()` do
+ * caminho de conflito, que roda dentro de um `catch`, é o que lança. (Um HTML
+ * sem `<style>` mas com `.css` local válido abre normalmente desde o M5 —
+ * não serve mais para provocar a falha.)
  *
  * O segundo cobre o outro `load()`, o do caminho de EDIÇÃO. Depois da
  * correção da leitura por folha, nenhuma entrada realista faz aquele `load`
@@ -49,7 +51,11 @@ const HTML = `<!doctype html>
 <body><h1 class="titulo">Oi</h1></body></html>
 `
 
-/** O mesmo documento DEPOIS de um agente mover o CSS para um arquivo externo. */
+/**
+ * O mesmo documento no MEIO de um agente mover o CSS para um arquivo
+ * externo: o `<link>` já está lá, o `estilo.css` ainda não. Sem `<style>` e
+ * sem folha legível, `load()` deste documento LANÇA.
+ */
 const HTML_SEM_STYLE = `<!doctype html>
 <html><head><link rel="stylesheet" href="estilo.css"></head>
 <body><h1 class="titulo">Oi</h1></body></html>
@@ -104,16 +110,15 @@ describe('um load() que estoura não pode derrubar o servidor', () => {
     const ok = await trocar(ws, editar(await shaAtual(), '24px'))
     expect(ok.type).toBe('ok')
 
-    // O agente externo reescreve o arquivo: CSS extraído para estilo.css, sem
-    // <style> nenhum no HTML. Um `load()` desse documento LANÇA — a compat
-    // exige fonte inline.
-    writeFileSync(join(dir, 'estilo.css'), '.titulo { font-size: 24px; }', 'utf8')
+    // O agente externo reescreve o arquivo apontando para um estilo.css que
+    // ainda não existe: o documento fica sem NENHUMA folha editável, e um
+    // `load()` dele LANÇA.
     writeFileSync(arquivo, HTML_SEM_STYLE, 'utf8')
 
     // O sha do cliente ainda é o da gravação anterior: passa a checagem
-    // inicial, e é o `writeAtomic` que descobre o conflito. O `load()` do
-    // `catch` é o que estoura — sem `try` próprio, a exceção escaparia do
-    // listener e mataria o processo aqui.
+    // inicial contra `ctx.sha`, e é a conferência dos arquivos no DISCO que
+    // descobre o conflito. O `load()` do `catch` é o que estoura — sem `try`
+    // próprio, a exceção escaparia do listener e mataria o processo aqui.
     const conflito = await trocar(ws, editar(String(ok.sha), '30px'))
     expect(conflito.type).toBe('conflict')
 

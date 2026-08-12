@@ -66,9 +66,9 @@ describe('M1 — critério de pronto', () => {
 
     // 3. o CSS reparseia e ganhou exatamente uma regra
     const a = index(antes), b = index(depois)
-    expect(() => postcss.parse(b.css)).not.toThrow()
+    expect(() => postcss.parse(b.fontes[0]!.css)).not.toThrow()
     let ra = 0, rb = 0
-    a.root.walkRules(() => { ra++ }); b.root.walkRules(() => { rb++ })
+    a.fontes[0]!.root.walkRules(() => { ra++ }); b.fontes[0]!.root.walkRules(() => { rb++ })
     expect(rb).toBe(ra + 1)
 
     // 4. o diff é pequeno — nada foi reformatado
@@ -123,7 +123,7 @@ describe('M1 — critério de pronto', () => {
     }
 
     const final = readFileSync(file, 'utf8')
-    expect(() => postcss.parse(index(final).css)).not.toThrow()
+    expect(() => postcss.parse(index(final).fontes[0]!.css)).not.toThrow()
     expect(final).toContain('font-size: 39px')
     expect((final.match(/@media \(max-width: 760px\)/g) ?? []).length).toBe(1)
     expect(final).not.toContain(';;')

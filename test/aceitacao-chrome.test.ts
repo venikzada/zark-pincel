@@ -305,7 +305,7 @@ describe.skipIf(!chromePath)('aceitação em Chrome real (CDP) — painel, sele�
     // Chrome real antes desta correção) ────────────────────────────────────
     const depoisIndexado = index(depoisNoDisco)
     let reguaHero: { prop: string; value: string }[] = []
-    depoisIndexado.root.walkRules(r => {
+    depoisIndexado.fontes[0]!.root.walkRules(r => {
       // regra da RAIZ (desktop, sem @media) — mesma checagem que o servidor
       // usa (convention.ts) pra distinguir da base do responsivo.
       if (r.selector === '.hero h1' && mediaOf(r) === null) {
@@ -402,7 +402,7 @@ describe.skipIf(!chromePath)('aceitação em Chrome real (CDP) — painel, sele�
     const lerFontSizeDoHeroH1 = (): string => {
       const ctx = index(readFileSync(file, 'utf8'))
       let valor: string | undefined
-      ctx.root.walkRules(r => {
+      ctx.fontes[0]!.root.walkRules(r => {
         if (r.selector === '.hero h1' && mediaOf(r) === null) {
           const decl = r.nodes.find((n): n is Declaration => n.type === 'decl' && n.prop === 'font-size')
           valor = decl?.value
@@ -532,7 +532,7 @@ describe.skipIf(!chromePath)('aceitação em Chrome real (CDP) — painel, sele�
     // CSS reparseia limpo — index() já roda postcss.parse por dentro; se o
     // CSS tivesse ficado malformado, esta linha já teria lançado.
     const reindexado = index(depoisNoDisco)
-    expect(reindexado.root.toString()).toContain('.section-title--zk')
+    expect(reindexado.fontes[0]!.root.toString()).toContain('.section-title--zk')
   }, 20_000)
 
   it('duplo-clique num <p>, digitar e Enter grava o texto novo no arquivo — sem contenteditable no disco', async () => {

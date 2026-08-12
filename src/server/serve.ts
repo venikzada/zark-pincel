@@ -1,12 +1,14 @@
 import { createServer, type Server } from 'node:http'
+import { readFileSync } from 'node:fs'
 import { dirname, basename } from 'node:path'
 import { WebSocketServer } from 'ws'
-import { load, type DocContext } from './load.js'
+import { load, arquivoDoDocumento, type DocContext } from './load.js'
 import { stamp } from './stamp.js'
 import { Editor } from './apply.js'
 import { decide, execute, type PatchRequest } from './policy.js'
-import { writeAtomic, ShaConflictError, sha256 } from './write.js'
+import { writeAllAtomic, ShaConflictError, sha256, type ArquivoParaGravar } from './write.js'
 import { commitEdit, isRepo, headSha, diffSince } from './git.js'
+import type { ArquivoDoPasso } from './undo.js'
 import { gravarPedido, linhaDoElemento, htmlDoFonte } from './handoff-store.js'
 import { buildPrompt } from './prompt.js'
 import { PilhaDeDesfazer } from './undo.js'
@@ -160,6 +162,47 @@ function ehPatch(v: unknown): v is ClientMsg {
   return ehPatchRequest(m.req)
 }
 
+/**
+ * Confere no disco o sha de TODOS os arquivos do documento — o HTML e cada
+ * folha `.css`.
+ *
+ * Por que todos, e não só os que a edição vai gravar: a política escolhe a
+ * regra que vence a cascata lendo o conjunto inteiro. Se qualquer arquivo
+ * mudou por fora depois do carregamento, a decisão "esta é a regra que
+ * governa o elemento" pode ter sido tomada sobre uma cascata que não existe
+ * mais — gravar assim mesmo é escrever no lugar errado com toda a confiança.
+ *
+ * O HTML entra nesta conferência mesmo tendo o sha do cliente na porta de
+ * entrada: os dois checam coisas diferentes. Aquele compara o cliente com o
+ * SERVIDOR; este compara o servidor com o DISCO. Uma edição que cai inteira
+ * num `.css` nunca regrava o HTML — sem esta conferência, um HTML trocado por
+ * fora (outro agente reescrevendo a página) passaria despercebido e a folha
+ * receberia a escrita decidida sobre um documento que já não existe.
+ *
+ * `conflict` é a resposta honesta; o cliente recarrega e refaz a escolha.
+ */
+function conferirArquivosNoDisco(ctx: DocContext): void {
+  const esperado = new Map<string, string>()
+  if (ctx.arquivoHtml) esperado.set(ctx.arquivoHtml, ctx.sha)
+  for (const fonte of ctx.fontes) {
+    // Fonte inline vive DENTRO do HTML — já coberta pela entrada acima, com o
+    // sha do arquivo inteiro.
+    if (fonte.tipo === 'arquivo') esperado.set(fonte.arquivo, fonte.sha)
+  }
+
+  for (const [arquivo, sha] of esperado) {
+    let atual: string
+    try {
+      atual = readFileSync(arquivo, 'utf8')
+    } catch {
+      throw new ShaConflictError(`não consegui reler ${basename(arquivo)} para conferir se ele mudou`)
+    }
+    if (sha256(atual) !== sha) {
+      throw new ShaConflictError(`o arquivo ${basename(arquivo)} mudou no disco desde que foi carregado`)
+    }
+  }
+}
+
 export async function serve(opts: ServeOptions): Promise<PincelServer> {
   const dir = dirname(opts.file)
   const usarGit = opts.useGit !== false && isRepo(dir)
@@ -274,7 +317,9 @@ export async function serve(opts: ServeOptions): Promise<PincelServer> {
           return
         }
 
-        const conteudoAlvo = refazendo ? passo.depois : passo.antes
+        // Um alvo POR ARQUIVO tocado pela edição original — desfazer uma
+        // edição que caiu no `components.css` precisa regravar o
+        // `components.css`, não o HTML que ela nem encostou.
         // O sha esperado vem do PRÓPRIO PASSO, nunca de `ctx.sha`. O
         // invariante que o desfazer de fato precisa é "o arquivo está
         // exatamente no estado que aquele passo produziu": pra desfazer, o
@@ -284,12 +329,18 @@ export async function serve(opts: ServeOptions): Promise<PincelServer> {
         // arquivo no conflito) — confiar nele fazia o desfazer aceitar um
         // disco que o outro agente já tinha mexido e apagar o trabalho dele
         // dizendo `undo-ok`.
-        const esperado = sha256(refazendo ? passo.antes : passo.depois)
+        const alvos: ArquivoParaGravar[] = passo.arquivos.map(a => ({
+          arquivo: a.arquivo,
+          conteudo: refazendo ? a.depois : a.antes,
+          shaEsperado: sha256(refazendo ? a.antes : a.depois),
+        }))
         let shaGravado: string
         try {
-          // MESMO writeAtomic de todas as gravações: herda a trava de sha, o
-          // reparse do CSS e a atomicidade. Nunca writeFileSync direto aqui.
-          shaGravado = writeAtomic(opts.file, conteudoAlvo, esperado).sha
+          // MESMO writeAllAtomic de todas as gravações: herda a trava de sha
+          // por arquivo, o reparse do CSS e o todos-ou-nenhum. Nunca
+          // writeFileSync direto aqui.
+          const shas = writeAllAtomic(alvos)
+          shaGravado = shas.get(ctx.arquivoHtml) ?? ctx.sha
         } catch (e) {
           // O passo VOLTA para a pilha: recusar não pode custar o passo além
           // de custar o desfazer.
@@ -321,7 +372,11 @@ export async function serve(opts: ServeOptions): Promise<PincelServer> {
         // externo, passa a poder).
         if (usarGit) {
           try {
-            commitEdit(dir, basename(opts.file), `pincel: ${refazendo ? 'refazer' : 'desfazer'} ${passo.descricao}`)
+            commitEdit(
+              dir,
+              passo.arquivos.map(a => a.arquivo),
+              `pincel: ${refazendo ? 'refazer' : 'desfazer'} ${passo.descricao}`,
+            )
           } catch {
             /* o desfazer já está no disco; falha de commit não o invalida */
           }
@@ -353,6 +408,11 @@ export async function serve(opts: ServeOptions): Promise<PincelServer> {
           ws.send(JSON.stringify({ type: 'conflict' }))
           return
         }
+        // Mesma trava, agora contra o DISCO e sobre todos os arquivos do
+        // documento — ANTES de decidir qualquer coisa, e muito antes de
+        // gravar. Lança `ShaConflictError`, que o `catch` lá embaixo já
+        // traduz em `conflict` + recarregamento.
+        conferirArquivosNoDisco(ctx)
 
         const scope = msg.onlyThis ? 'only-this' : 'all'
         const d = decide(ctx, msg.req, scope)
@@ -371,8 +431,24 @@ export async function serve(opts: ServeOptions): Promise<PincelServer> {
         const ed = new Editor(ctx)
         execute(ed, ctx, msg.req, d)
 
-        const antesDaGravacao = ctx.html
-        const conteudoNovo = ed.toString()
+        // TODOS os arquivos que a edição tocou — pode ser só o `.css` que
+        // governa o elemento, só o HTML, ou os dois (a classe modificadora do
+        // "só este"). Nada aqui presume que o HTML é um deles.
+        const alterados = ed.arquivosAlterados()
+        if (alterados.size === 0) {
+          // `execute` sem nenhuma escrita não é sucesso: seria exatamente o
+          // "responde ok e não grava" que esta ferramenta existe pra não
+          // fazer. Erro explícito, com o nível que produziu o nada.
+          throw new Error(`a edição de nível ${d.level} não produziu mudança em nenhum arquivo`)
+        }
+
+        const paraGravar: ArquivoParaGravar[] = []
+        const arquivosDoPasso: ArquivoDoPasso[] = []
+        for (const [arquivo, conteudo] of alterados) {
+          const original = arquivoDoDocumento(ctx, arquivo)
+          paraGravar.push({ arquivo, conteudo, shaEsperado: original.sha })
+          arquivosDoPasso.push({ arquivo, antes: original.texto, depois: conteudo })
+        }
 
         // A MESMA frase serve de mensagem de commit e de descrição do passo
         // de desfazer — duas versões do mesmo texto divergiriam.
@@ -380,10 +456,14 @@ export async function serve(opts: ServeOptions): Promise<PincelServer> {
           ? `texto #${msg.req.zkId}`
           : `${msg.req.media ? `${msg.req.selector} @${msg.req.media}` : msg.req.selector} ${msg.req.prop}`
 
-        const { sha } = writeAtomic(opts.file, conteudoNovo, ctx.sha)
+        const shasGravados = writeAllAtomic(paraGravar)
+        // O sha que o cliente guarda é sempre o do HTML. Quando a edição caiu
+        // inteira numa folha `.css`, o HTML não mudou — e o sha que ele já
+        // tem continua valendo.
+        const sha = shasGravados.get(ctx.arquivoHtml) ?? ctx.sha
         // Daqui pra baixo a edição JÁ ESTÁ NO DISCO: nada abaixo pode fazer
         // o cliente pensar que a edição falhou.
-        pilha.registrar({ antes: antesDaGravacao, depois: conteudoNovo, descricao })
+        pilha.registrar({ arquivos: arquivosDoPasso, descricao })
 
         // C9 (defeito 1): o servidor sabe exatamente o que acabou de
         // escrever — devolve isso pro cliente atualizar `__ZK_RULES`/o
@@ -403,7 +483,8 @@ export async function serve(opts: ServeOptions): Promise<PincelServer> {
         let avisoGit: string | undefined
         if (usarGit) {
           try {
-            commitEdit(dir, basename(opts.file), `pincel: ${descricao}`)
+            // UM commit, com todos os arquivos que esta edição tocou.
+            commitEdit(dir, [...alterados.keys()], `pincel: ${descricao}`)
           } catch (e) {
             avisoGit = `edição salva, mas o commit do git falhou: ${e instanceof Error ? e.message : String(e)}`
           }

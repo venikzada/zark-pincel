@@ -10,7 +10,7 @@ const doc = (corpo: string) =>
 /** Reparseia — falha em qualquer HTML/CSS quebrado. */
 const reparse = (html: string) => {
   const c = index(html)
-  expect(() => postcss.parse(c.css)).not.toThrow()
+  expect(() => postcss.parse(c.fontes[0]!.css)).not.toThrow()
   return c
 }
 

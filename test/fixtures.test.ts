@@ -14,6 +14,23 @@ describe('fixtures', () => {
     expect((html.match(/@media/g) ?? []).length).toBe(2)
   })
 
+  it('externo/ reproduz o design-system-apps: HTML sem <style>, uma folha remota e duas locais', () => {
+    const html = read('externo/index.html')
+    // a propriedade que define este fixture — se um <style> aparecer aqui, o
+    // critério do milestone deixa de ser exercitado
+    expect(html).not.toContain('<style')
+    expect(html).toContain('href="https://fonts.googleapis.com/')
+    expect(html).toContain('href="tokens.css"')
+    expect(html).toContain('href="components.css"')
+    // duas folhas locais: tokens declara variáveis, components as usa
+    expect(read('externo/tokens.css')).toContain('--espaco:')
+    const components = read('externo/components.css')
+    expect(components).toContain('var(--raio)')
+    expect(components).toContain('@media (max-width: 760px)')
+    // e mais de um `.card` no documento: o caso plural é o normal aqui
+    expect((html.match(/class="card"/g) ?? []).length).toBe(2)
+  })
+
   it('landing.html é o arquivo real e é desktop-first', () => {
     const html = read('landing.html')
     expect(html.split('\n').length).toBeGreaterThan(500)

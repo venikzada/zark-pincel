@@ -74,30 +74,36 @@ export function initRepo(dir: string): void {
 }
 
 /**
- * Faz um commit da edição. Devolve null se não havia nada para commitar.
+ * Faz UM commit da edição, ainda que ela tenha tocado vários arquivos (a
+ * regra em `components.css` e a classe no `index.html` são a MESMA edição —
+ * dois commits contariam uma história que não aconteceu, e desfazer um deles
+ * deixaria o projeto num estado que ninguém pediu). Devolve null se não havia
+ * nada para commitar.
  * Usa identidade própria via -c para não depender da config global do usuário.
  *
  * `dir` pode ser uma SUBPASTA do repo (arquivo em `~/projeto/site/index.html`,
  * repo em `~/projeto/.git`) — os comandos git rodam na RAIZ da árvore de
- * trabalho (--show-toplevel), com o caminho do arquivo recalculado relativo
- * a ela, em vez de assumir que `dir` é a raiz (I5).
+ * trabalho (--show-toplevel), com o caminho de cada arquivo recalculado
+ * relativo a ela, em vez de assumir que `dir` é a raiz (I5).
  */
-export function commitEdit(dir: string, file: string, message: string): { sha: string } | null {
+export function commitEdit(dir: string, arquivos: string[], message: string): { sha: string } | null {
   // `git rev-parse --show-toplevel` resolve links simbólicos (ex.: /tmp no
   // macOS aponta para /private/tmp); sem canonicalizar `dir` do mesmo jeito,
   // `relative(raiz, ...)` compara uma raiz resolvida com um caminho que não
   // é, e produz um relativo cheio de "../" que sai da árvore de trabalho.
+  if (arquivos.length === 0) return null
+
   const dirReal = realpathSync(dir)
   const raiz = repoRoot(dirReal) ?? dirReal
-  const arquivoRelativoARaiz = relative(raiz, resolve(dirReal, file))
+  const relativos = arquivos.map(a => relative(raiz, resolve(dirReal, a)))
 
-  git(raiz, ['add', '--', arquivoRelativoARaiz])
+  git(raiz, ['add', '--', ...relativos])
 
-  const pendente = git(raiz, ['status', '--porcelain', '--', arquivoRelativoARaiz]).trim()
+  const pendente = git(raiz, ['status', '--porcelain', '--', ...relativos]).trim()
   if (!pendente) return null
 
   git(raiz, ['-c', 'user.name=ZARK Pincel', '-c', 'user.email=pincel@zark.local',
-             'commit', '-m', message, '--', arquivoRelativoARaiz])
+             'commit', '-m', message, '--', ...relativos])
 
   return { sha: git(raiz, ['rev-parse', 'HEAD']).trim() }
 }

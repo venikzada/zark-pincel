@@ -533,6 +533,13 @@ export function montarOverlay(root: ShadowRoot, enviar: (m: unknown) => void): O
   // a edição já está no disco quando o `ok` chega — estes valores são o
   // recibo dela.
   const arquivoEmEdicao = (window as unknown as { __ZK_ARQUIVO?: string }).__ZK_ARQUIVO || '(arquivo)'
+  /**
+   * Folhas que o editor NÃO enxerga (remota, fora da pasta, sumida), contadas
+   * por motivo pelo servidor. A faixa diz o NÚMERO — é o que separa "a
+   * ferramenta está quebrada" de "essa regra vem de um CSS que não é seu".
+   */
+  const ignoradasPorMotivo = (window as unknown as { __ZK_IGNORADAS?: Record<string, number> }).__ZK_IGNORADAS ?? {}
+  const folhasInvisiveis = Object.values(ignoradasPorMotivo).reduce((soma, n) => soma + n, 0)
   let edicoesDaSessao = 0
   let horaDaUltimaGravacao: string | null = null
   let avisoGitDaSessao: string | null = null
@@ -609,11 +616,24 @@ export function montarOverlay(root: ShadowRoot, enviar: (m: unknown) => void): O
     // existe passo pra desfazer de verdade.
     const resumo = podeDesfazerAgora ? `${base} · Ctrl+Z desfaz` : base
 
+    // Uma folha que a ferramenta não lê (Google Fonts, CDN, arquivo fora da
+    // pasta) some do painel sem explicação nenhuma — o usuário clica num
+    // elemento governado por ela e conclui que o editor não funciona. A
+    // frase é fixa na faixa, não um aviso que passa.
+    const invisiveis = folhasInvisiveis === 0
+      ? ''
+      : `<div class="zk-estado-txt" id="zk-folhas-invisiveis">${escaparHtml(
+          folhasInvisiveis === 1
+            ? '1 folha de estilo não é sua (remota ou fora da pasta) — não dá pra editar por aqui'
+            : `${folhasInvisiveis} folhas de estilo não são suas (remotas ou fora da pasta) — não dá pra editar por aqui`,
+        )}</div>`
+
     estado.innerHTML = `
       <div class="zk-estado-linha">
         <span class="zk-estado-txt${horaDaUltimaGravacao ? ' zk-estado-salvo' : ''}">${escaparHtml(resumo)}</span>
         <button type="button" id="zk-ver-alteracoes">Ver alterações</button>
       </div>
+      ${invisiveis}
       ${avisoDeDesfazer === null ? '' : `<div class="zk-estado-txt zk-estado-salvo" id="zk-aviso-desfazer">${escaparHtml(avisoDeDesfazer)}</div>`}
       ${avisoGitDaSessao ? `<div class="aviso">${escaparHtml(avisoGitDaSessao)}</div>` : ''}
       ${textoDoDiff === null ? '' : `<textarea class="zk-diff" id="zk-diff" readonly spellcheck="false">${escaparHtml(textoDoDiff)}</textarea>`}`

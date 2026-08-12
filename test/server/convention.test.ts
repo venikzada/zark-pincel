@@ -65,8 +65,8 @@ describe('localização de regras', () => {
   })
 
   it('findMedia acha o bloco pelo params', () => {
-    expect(findMedia(ctx, '(max-width: 600px)')?.params).toBe('(max-width: 600px)')
-    expect(findMedia(ctx, '(max-width: 999px)')).toBeNull()
+    expect(findMedia(ctx.fontes[0]!, '(max-width: 600px)')?.params).toBe('(max-width: 600px)')
+    expect(findMedia(ctx.fontes[0]!, '(max-width: 999px)')).toBeNull()
   })
 })
 

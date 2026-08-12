@@ -1,7 +1,7 @@
 import { readFileSync, writeFileSync, renameSync, unlinkSync, existsSync } from 'node:fs'
 import { createHash, randomBytes } from 'node:crypto'
 import postcss from 'postcss'
-import { index } from './load.js'
+import { blocosDeStyle } from './load.js'
 
 export class ShaConflictError extends Error {
   readonly code = 409
@@ -54,27 +54,26 @@ const cleanupTmp = (tmp: string): void => {
 /**
  * Lança `CssRegressionError` se o CSS produzido por `obterCss` não reparseia
  * — o `try` envolve a própria extração (não só o `postcss.parse` final)
- * porque `index()`, usada para extrair o CSS de um HTML, já faz o seu
- * próprio `postcss.parse` internamente: um `<style>` quebrado lança ALI, não
- * aqui embaixo, e essa exceção precisa da mesma tradução para
- * `CssRegressionError`.
+ * porque extrair o CSS de um HTML pode falhar antes de chegar ao parse, e
+ * essa exceção precisa da mesma tradução para `CssRegressionError`.
  */
-function validarCssReparseia(obterCss: () => string): void {
+function validarCssReparseia(obterCss: () => string[]): void {
   try {
-    postcss.parse(obterCss())
+    for (const css of obterCss()) postcss.parse(css)
   } catch (e) {
     throw new CssRegressionError(e instanceof Error ? e.message : String(e))
   }
 }
 
 /**
- * O CSS a validar em `conteudo`: um `.css` puro já É o CSS — passá-lo por
- * `index()`, que exige um bloco `<style>`, lançaria "Nenhum CSS editável"
- * para todo arquivo `.css` legítimo. Qualquer outro arquivo (o HTML) segue
- * passando por `index()` para extrair o CSS do(s) bloco(s) `<style>`.
+ * O CSS a validar em `conteudo`: um `.css` puro já É o CSS — o arquivo
+ * inteiro. Qualquer outro arquivo (o HTML) tem seu CSS nos blocos `<style>`,
+ * e cada bloco é validado por si: um `}` a mais num bloco não pode ser
+ * cancelado por um `{` a menos noutro. Zero blocos é resultado LEGÍTIMO —
+ * um HTML cujo CSS mora todo em `.css` externo não tem nada a validar aqui.
  */
-function cssParaValidar(arquivo: string, conteudo: string): string {
-  return arquivo.endsWith('.css') ? conteudo : index(conteudo).css
+function cssParaValidar(arquivo: string, conteudo: string): string[] {
+  return arquivo.endsWith('.css') ? [conteudo] : blocosDeStyle(conteudo)
 }
 
 /**
@@ -91,7 +90,7 @@ export function writeAtomic(file: string, content: string, expectedSha: string):
   const atual = readFileSync(file, 'utf8')
   if (sha256(atual) !== expectedSha) throw new ShaConflictError()
 
-  validarCssReparseia(() => index(content).css)
+  validarCssReparseia(() => cssParaValidar(file, content))
 
   // Sufixo único (pid + bytes aleatórios): duas instâncias do ZARK Pincel
   // escrevendo o mesmo arquivo não colidem no mesmo caminho temporário.

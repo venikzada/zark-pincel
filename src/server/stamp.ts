@@ -2,6 +2,7 @@ import MagicString from 'magic-string'
 import * as CSSselect from 'css-select'
 import type { Declaration } from 'postcss'
 import type { DocContext } from './load.js'
+import type { FolhaIgnorada } from './css-sources.js'
 import { isEditableRule, mediaOf } from './convention.js'
 
 export interface StampedRule {
@@ -35,10 +36,21 @@ export interface StampedRule {
   fonte?: number
 }
 
+/**
+ * Quantas folhas o editor NÃO enxerga, por motivo (`FolhaIgnorada.motivo`) —
+ * a folha remota do Google Fonts, a que aponta pra fora da pasta, a que
+ * sumiu. Vai pra página como `__ZK_IGNORADAS` para a barra poder dizer o
+ * número: sem isso, uma regra que vem de CSS remoto faz a ferramenta parecer
+ * quebrada ("cliquei e ele não acha a regra") em vez de honesta ("tem 1 folha
+ * que eu não enxergo").
+ */
+export type ContagemDeIgnoradas = Partial<Record<FolhaIgnorada['motivo'], number>>
+
 export interface Stamped {
   html: string
   rules: StampedRule[]
   count: number
+  ignoradas: ContagemDeIgnoradas
 }
 
 interface LocatedElement {
@@ -98,17 +110,27 @@ export function stamp(ctx: DocContext, overlayScript: string, arquivo = ''): Sta
     })
   }
 
+  // Contagem POR MOTIVO (não uma lista de hrefs): a barra mostra o número, e
+  // o href de uma folha remota pode ser longo o bastante pra tomar a faixa
+  // inteira. Motivo repetido soma — duas folhas remotas contam 2.
+  const ignoradas: ContagemDeIgnoradas = {}
+  for (const i of ctx.ignoradas) {
+    ignoradas[i.motivo] = (ignoradas[i.motivo] ?? 0) + 1
+  }
+
   // Escapa "<" (equivalente dentro de JSON) para que um seletor contendo a
   // sequência "</script" não feche a tag mais cedo e derrube o overlay em
   // silêncio.
   const rulesJson = JSON.stringify(rules).replace(/</g, '\\u003c')
   const shaJson = JSON.stringify(ctx.sha).replace(/</g, '\\u003c')
   const arquivoJson = JSON.stringify(arquivo).replace(/</g, '\\u003c')
+  const ignoradasJson = JSON.stringify(ignoradas).replace(/</g, '\\u003c')
 
   const payload = `<script>
 window.__ZK_RULES = ${rulesJson};
 window.__ZK_SHA = ${shaJson};
 window.__ZK_ARQUIVO = ${arquivoJson};
+window.__ZK_IGNORADAS = ${ignoradasJson};
 </script>
 <script type="module">
 ${overlayScript}
@@ -118,5 +140,5 @@ ${overlayScript}
   if (fechaBody === -1) ms.append(payload)
   else ms.appendLeft(fechaBody, payload)
 
-  return { html: ms.toString(), rules, count }
+  return { html: ms.toString(), rules, count, ignoradas }
 }

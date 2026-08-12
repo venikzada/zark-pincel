@@ -80,7 +80,7 @@ describe('folha que some ENTRE a descoberta e a leitura', () => {
       expect(existsSync(css)).toBe(false)
       expect(ctx.fontes).toHaveLength(1)
       expect(ctx.fontes[0]?.tipo).toBe('inline')
-      expect(ctx.css).toBe('.a { color: red }')
+      expect(ctx.fontes[0]!.css).toBe('.a { color: red }')
       expect(ctx.ignoradas).toEqual([{ href: 'some.css', motivo: 'ilegivel' }])
     } finally {
       alvo.naLeitura = ''
@@ -107,7 +107,7 @@ describe('folha que some ENTRE a descoberta e a leitura', () => {
 
       expect(existsSync(css)).toBe(false)
       expect(ctx.fontes).toHaveLength(1)
-      expect(ctx.css).toBe('.a { color: red }')
+      expect(ctx.fontes[0]!.css).toBe('.a { color: red }')
       expect(ctx.ignoradas).toEqual([{ href: 'some.css', motivo: 'inexistente' }])
     } finally {
       alvo.noStat = ''

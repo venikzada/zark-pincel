@@ -7,7 +7,7 @@ import { Editor } from '../../src/server/apply.js'
 /** Reparseia o resultado — falha em qualquer CSS quebrado. */
 function reparse(html: string) {
   const ctx = index(html)
-  expect(() => postcss.parse(ctx.css)).not.toThrow()
+  expect(() => postcss.parse(ctx.fontes[0]!.css)).not.toThrow()
   return ctx
 }
 

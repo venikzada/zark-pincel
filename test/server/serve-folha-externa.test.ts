@@ -6,15 +6,17 @@ import WebSocket from 'ws'
 import { serve, type PincelServer } from '../../src/server/serve.js'
 
 /**
- * Guarda TEMPORÁRIA (TODO Task 4, ver `recusarSeForaDoHtml` em policy.ts):
- * `findRule` (Task 3 desta mesma parte 2) já enxerga regras de folha `.css`
- * externa, mas `serve.ts` ainda só persiste `ed.toString()` — sempre o HTML.
- * Sem a guarda, editar uma regra que vive em `components.css` respondia
- * `ok` sem gravar NADA: o `Editor` acumulava a edição no `MagicString` do
- * `.css`, e esse `MagicString` nunca chegava ao disco. Esta suíte prova que,
- * até a Task 4 ligar a gravação de N arquivos em `serve.ts`, a ferramenta
- * recusa em vez de mentir — e que o caminho normal (`<style>` no próprio
- * HTML) continua gravando sem regressão.
+ * A INVERSÃO da guarda temporária que existiu entre as Tasks 3 e 4 desta
+ * parte 2 (`recusarSeForaDoHtml`, em policy.ts). Enquanto `serve.ts` só
+ * persistia `ed.toString()` — sempre o HTML —, editar uma regra que vive em
+ * `components.css` teria respondido `ok` sem gravar NADA, e a guarda fazia a
+ * ferramenta recusar em vez de mentir. Agora `serve.ts` grava TODOS os
+ * arquivos tocados, então o mesmo pedido tem que GRAVAR: a recusa deixou de
+ * ser honestidade e passaria a ser um defeito.
+ *
+ * As duas pontas continuam sendo provadas em cada teste — a resposta E o
+ * conteúdo do disco lido de volta —, porque "respondeu ok" nunca foi prova
+ * de gravação nesta base de código.
  */
 
 let dir: string, file: string, css: string, server: PincelServer
@@ -51,9 +53,9 @@ const trocar = (ws: WebSocket, msg: unknown) =>
 const shaAtual = async () =>
   (JSON.parse(await (await fetch(`http://localhost:${server.port}/__zk/state`)).text()) as { sha: string }).sha
 
-describe('serve — guarda temporária: regra em folha externa ainda não grava (TODO Task 4)', () => {
-  it('editar `.card` (vive em components.css) NÃO responde `ok` — recusa com o nome do arquivo, e o .css continua intocado', async () => {
-    const antes = readFileSync(css, 'utf8')
+describe('serve — regra de folha externa grava NA FOLHA', () => {
+  it('editar `.card` (vive em components.css) responde `ok` E grava no .css — o HTML fica byte a byte igual', async () => {
+    const htmlAntes = readFileSync(file, 'utf8')
     const ws = await conectar()
     const r = await trocar(ws, {
       type: 'patch', sha: await shaAtual(),
@@ -61,14 +63,13 @@ describe('serve — guarda temporária: regra em folha externa ainda não grava 
     })
     ws.close()
 
-    expect(r.type).toBe('error')
-    expect(String(r.message)).toContain('components.css')
-    expect(String(r.message)).toContain('folha externa')
+    expect(r.type).toBe('ok')
+    expect(r.level).toBe(1)
 
-    // o pior modo de falha seria dizer sucesso E não gravar — provamos as
-    // DUAS pontas: a resposta não é `ok`, E o arquivo não mudou um byte.
-    expect(readFileSync(css, 'utf8')).toBe(antes)
-    expect(readFileSync(css, 'utf8')).not.toContain('16px')
+    // a resposta é a parte fácil; a prova é o DISCO, lido de volta
+    expect(readFileSync(css, 'utf8')).toBe('.card { padding: 16px; }\n')
+    // e o HTML, que esta edição não tem por que tocar, continua idêntico
+    expect(readFileSync(file, 'utf8')).toBe(htmlAntes)
   })
 
   it('regressão: editar `.titulo` (vive no <style> do HTML) continua funcionando e gravando — o caminho normal não pode quebrar', async () => {

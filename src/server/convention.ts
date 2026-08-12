@@ -121,21 +121,7 @@ export function findRule(ctx: DocContext, selector: string, mediaParams: string 
 }
 
 /** Acha o bloco `@media` com estes `params` dentro da fonte informada. */
-export function findMedia(fonte: FonteCss, params: string): AtRule | null
-/**
- * @deprecated Use `findMedia(fonte, params)`. Busca só na fonte de
- * COMPATIBILIDADE (a primeira fonte inline) — mesmo padrão de `abs()` em
- * `load.ts`: existe só para não quebrar quem ainda não migrou para N fontes
- * (`apply.ts`/`policy.ts`, que migram na Task 4). Documento sem fonte inline
- * não tem fonte de compatibilidade e a busca devolve `null`.
- */
-export function findMedia(ctx: DocContext, params: string): AtRule | null
-export function findMedia(x: FonteCss | DocContext, params: string): AtRule | null {
-  // `'fontes' in x` distingue DocContext (tem `fontes`) de FonteCss (não
-  // tem) sem precisar de `any` — mesmo truque do `abs()` overload.
-  const fonte = 'fontes' in x ? (x.fontes.find(f => f.tipo === 'inline') ?? null) : x
-  if (!fonte) return null
-
+export function findMedia(fonte: FonteCss, params: string): AtRule | null {
   let found: AtRule | null = null
   fonte.root.walkAtRules('media', at => {
     if (!found && at.params === params) found = at

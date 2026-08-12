@@ -1,7 +1,6 @@
-import { basename } from 'node:path'
 import * as CSSselect from 'css-select'
 import type { Declaration, Rule } from 'postcss'
-import { fonteDaRegra, type DocContext } from './load.js'
+import type { DocContext, FonteCss } from './load.js'
 import { findMedia, findRule, parseMediaQuery } from './convention.js'
 import type { Editor } from './apply.js'
 import { setText } from './text.js'
@@ -54,6 +53,25 @@ export type Decision =
  * modificadora presa a UM elemento só.
  */
 export type Scope = 'all' | 'only-this'
+
+/**
+ * A folha que RECEBE uma regra nova (nível 3, e o nível 5 sem regra original
+ * pra ancorar): a última em ordem de documento — a de maior `ordem`.
+ *
+ * Última, e não a primeira: duas regras de mesma especificidade são
+ * desempatadas pela ordem de origem, e a folha de ordem maior é a que vence a
+ * cascata. Uma regra nova criada na primeira folha (`tokens.css`) seria
+ * sobrescrita por qualquer regra igual da segunda (`components.css`) — a
+ * ferramenta responderia `ok`, o arquivo mudaria de verdade, e a tela não
+ * mudaria. `null` quando o documento não tem nenhuma folha editável.
+ */
+export function folhaParaRegraNova(ctx: DocContext): FonteCss | null {
+  let escolhida: FonteCss | null = null
+  for (const f of ctx.fontes) {
+    if (!escolhida || f.ordem > escolhida.ordem) escolhida = f
+  }
+  return escolhida
+}
 
 /** Quantos elementos do documento o seletor atinge. Alimenta o diálogo de confirmação. */
 export function countTargets(ctx: DocContext, selector: string): number {
@@ -132,6 +150,14 @@ export function decide(ctx: DocContext, req: PatchRequest, scope: Scope = 'all')
       : { level: 2, kind: 'add-decl', rule, targets }
   }
 
+  // Nível 3 precisa de uma folha pra receber a regra nova. Sem NENHUMA
+  // (documento sem `<style>` e sem `.css` local legível), o fallback é o
+  // nível 4 com o motivo declarado — nunca escrever em algum lugar por
+  // conveniência.
+  if (!folhaParaRegraNova(ctx)) {
+    return { level: 4, kind: 'inline', reason: 'documento sem nenhuma folha editável para receber a regra nova', targets }
+  }
+
   return { level: 3, kind: 'create-rule', media: req.media, targets }
 }
 
@@ -168,58 +194,35 @@ function validarCampo(campo: 'prop' | 'value' | 'selector', texto: string): void
 }
 
 /**
- * Cria uma regra nova na posição padrão do nível 3: sem `@media`, no fim do
- * bloco raiz; com `@media` já existente, no fim dele; sem esse `@media`
- * ainda, `ensureMedia` cria o bloco na posição que respeita a convenção do
- * arquivo. Compartilhada entre o nível 3 "puro" e o "só este" (nível 5) sem
- * regra original pra ancorar — as duas situações são geometricamente a
- * MESMA pergunta ("onde entra uma regra nova pra este seletor/media"), só
- * que o nível 5 usa a classe modificadora como seletor em vez do original.
+ * Cria uma regra nova na posição padrão do nível 3, SEMPRE na folha que
+ * `folhaParaRegraNova` escolhe: sem `@media`, no fim da raiz dela; com
+ * `@media` já existente NELA, no fim desse bloco; sem esse `@media` ainda,
+ * `ensureMedia` cria o bloco na posição que respeita a convenção do arquivo.
+ * Compartilhada entre o nível 3 "puro" e o "só este" (nível 5) sem regra
+ * original pra ancorar — as duas situações são geometricamente a MESMA
+ * pergunta ("onde entra uma regra nova pra este seletor/media"), só que o
+ * nível 5 usa a classe modificadora como seletor em vez do original.
  */
 function criarRegraNaPosicaoPadrao(
   ed: Editor, ctx: DocContext, media: string | null, selector: string, prop: string, value: string,
 ): void {
+  const folha = folhaParaRegraNova(ctx)
+  // `decide` já devolve nível 4 quando não há folha nenhuma; chegar aqui sem
+  // folha seria um pedido montado à mão contra um contexto vazio.
+  if (!folha) throw new Error('documento sem nenhuma folha editável para receber a regra nova')
+
   if (media === null) {
-    ed.addRuleTo(ctx.root, selector, { [prop]: value })
+    ed.addRuleTo(folha.root, selector, { [prop]: value })
     return
   }
-  const existente = findMedia(ctx, media)
+  const existente = findMedia(folha, media)
   if (existente) {
     ed.addRuleTo(existente, selector, { [prop]: value })
     return
   }
   const parsed = parseMediaQuery(media)
   if (!parsed) throw new Error(`media query não dimensional não recebe escrita automática: ${media}`)
-  ed.ensureMedia(parsed.px, parsed.kind, selector, { [prop]: value })
-}
-
-/**
- * TODO(Task 4): esta guarda sai quando `serve.ts` passar a gravar TODOS os
- * arquivos tocados (`arquivosAlterados()`), não só o HTML.
- *
- * Até lá, `findRule` (Task 3, mesmo milestone) já enxerga regras de folha
- * `.css` externa e devolve a que vence a cascata — mas o `Editor` acumula a
- * edição no `MagicString` daquele ARQUIVO externo, e `serve.ts` só persiste
- * `ed.toString()`, que é sempre o HTML. Sem esta guarda, gravar a regra
- * externa em memória e depois nunca escrevê-la no disco faz a ferramenta
- * responder `ok` sem ter mudado nada — o pior modo de falha possível numa
- * ferramenta cuja promessa é "o que você vê é o que foi salvo" (a mesma
- * classe de defeito já corrigida no M1 Task 12 e no M4 inteiro).
- *
- * O critério é "a fonte da regra não é a fonte inline (HTML)" — não
- * "diferente da fonte de compatibilidade" ao pé da letra: duas fontes
- * inline (dois `<style>` no mesmo HTML) sempre compartilham o mesmo
- * ARQUIVO, e por isso o mesmo `MagicString` em `apply.ts` (indexado por
- * `fonte.arquivo`) — editar a segunda já funciona hoje. É só `tipo:
- * 'arquivo'` (um `.css` de verdade) que fica pra trás.
- */
-function recusarSeForaDoHtml(ctx: DocContext, rule: Rule): void {
-  const fonte = fonteDaRegra(ctx, rule)
-  if (fonte && fonte.tipo === 'arquivo') {
-    throw new Error(
-      `esta regra vive em ${basename(fonte.arquivo)}, e a gravação em folha externa ainda não está ligada`,
-    )
-  }
+  ed.ensureMedia(folha, parsed.px, parsed.kind, selector, { [prop]: value })
 }
 
 /** Aplica a decisão no Editor. Nunca escreve !important. */
@@ -240,12 +243,10 @@ export function execute(ed: Editor, ctx: DocContext, req: PatchRequest, d: Decis
 
   switch (d.kind) {
     case 'set-value':
-      recusarSeForaDoHtml(ctx, d.rule)
       ed.setDeclValue(d.rule, req.prop, req.value)
       return
 
     case 'add-decl':
-      recusarSeForaDoHtml(ctx, d.rule)
       ed.addDecl(d.rule, req.prop, req.value)
       return
 
@@ -262,19 +263,18 @@ export function execute(ed: Editor, ctx: DocContext, req: PatchRequest, d: Decis
       const modifierSelector = `.${d.className}`
       switch (d.action.kind) {
         case 'set-value':
-          recusarSeForaDoHtml(ctx, d.action.rule)
           ed.setDeclValue(d.action.rule, req.prop, req.value)
           return
         case 'add-decl':
-          recusarSeForaDoHtml(ctx, d.action.rule)
           ed.addDecl(d.action.rule, req.prop, req.value)
           return
         case 'create-rule':
           if (d.action.anchorRule) {
-            recusarSeForaDoHtml(ctx, d.action.anchorRule)
-            // Regra original existe: a modificadora entra logo DEPOIS dela —
-            // é isso que garante que ela vence a cascata (mesma
-            // especificidade, ordem de origem decide).
+            // Regra original existe: a modificadora entra logo DEPOIS dela,
+            // na MESMA folha — é isso que garante que ela vence a cascata
+            // (mesma especificidade, ordem de origem decide). Noutra folha, a
+            // ordem entre folhas passaria a decidir quem vence, e a regra
+            // modificadora poderia perder da própria regra que ela modifica.
             ed.insertRuleAfter(d.action.anchorRule, modifierSelector, { [req.prop]: req.value })
           } else {
             // Nenhuma regra original pra vencer: mesma posição padrão de

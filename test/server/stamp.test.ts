@@ -1,6 +1,8 @@
 import { describe, it, expect } from 'vitest'
 import { fileURLToPath } from 'node:url'
-import { readFileSync } from 'node:fs'
+import { readFileSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { load, index } from '../../src/server/load.js'
 import { stamp } from '../../src/server/stamp.js'
 
@@ -19,6 +21,45 @@ describe('stamp', () => {
 
     expect(s.html).toContain('window.__ZK_ARQUIVO = "index.html";')
     expect(readFileSync(path('minimo.html'), 'utf8')).not.toContain('__ZK_ARQUIVO')   // nada disso toca o disco
+  })
+
+  it('injeta __ZK_IGNORADAS com a contagem POR MOTIVO das folhas que não dá pra enxergar', () => {
+    const ctx = load(path('externo/index.html'))
+    const s = stamp(ctx, '/* overlay */', 'index.html')
+
+    // uma remota (o Google Fonts do fixture) e nenhuma de outro motivo
+    expect(s.ignoradas).toEqual({ remota: 1 })
+    expect(s.html).toContain('window.__ZK_IGNORADAS = {"remota":1};')
+  })
+
+  it('e se forem VÁRIAS invisíveis, de motivos diferentes? cada motivo vira sua própria contagem', () => {
+    const html = [
+      '<html><head>',
+      '<link rel="stylesheet" href="https://cdn.exemplo/a.css">',
+      '<link rel="stylesheet" href="https://cdn.exemplo/b.css">',
+      '<link rel="stylesheet" href="sumiu.css">',
+      '<style>.a { color: red }</style>',
+      '</head><body></body></html>',
+    ].join('\n')
+    const dir = mkdtempSync(join(tmpdir(), 'stamp-ignoradas-'))
+    try {
+      const arquivo = join(dir, 'index.html')
+      writeFileSync(arquivo, html, 'utf8')
+      const s = stamp(load(arquivo), '/* overlay */', 'index.html')
+
+      expect(s.ignoradas).toEqual({ remota: 2, inexistente: 1 })
+      expect(s.html).toContain('"remota":2')
+      expect(s.html).toContain('"inexistente":1')
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('documento sem nenhuma folha invisível: a contagem é um objeto VAZIO, nunca ausente', () => {
+    const s = stamp(load(path('minimo.html')), '/* overlay */', 'index.html')
+
+    expect(s.ignoradas).toEqual({})
+    expect(s.html).toContain('window.__ZK_IGNORADAS = {};')
   })
 
   it('escapa "<" no nome do arquivo — um nome hostil não fecha a tag <script> mais cedo', () => {

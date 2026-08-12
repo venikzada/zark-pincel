@@ -11,11 +11,28 @@
  * Vive só em memória: fechar o terminal zera. É a semântica certa — desfazer
  * é da sessão, e o histórico permanente é o git.
  */
-export interface PassoDeEdicao {
+/** Um dos arquivos que a gravação tocou, com o antes e o depois INTEGRAIS dele. */
+export interface ArquivoDoPasso {
+  /** Caminho absoluto do arquivo. */
+  arquivo: string
   /** Conteúdo integral do arquivo ANTES da gravação. */
   antes: string
   /** Conteúdo integral do arquivo DEPOIS da gravação. */
   depois: string
+}
+
+export interface PassoDeEdicao {
+  /**
+   * TODOS os arquivos que a edição tocou — nunca só o HTML. Uma edição pode
+   * cair inteira num `.css` externo (o caso normal de um projeto com design
+   * system em arquivo separado) ou tocar dois arquivos de uma vez (a classe
+   * modificadora do "só este" nasce no `.css` e a classe entra no HTML).
+   * Guardar só o HTML fazia o desfazer regravar um arquivo idêntico e
+   * responder `undo-ok` sem ter desfeito nada — a ferramenta mentindo sobre
+   * ter mexido no disco, que é a classe de defeito que este produto existe
+   * para eliminar.
+   */
+  arquivos: ArquivoDoPasso[]
   /** Frase curta para a barra mostrar: "font-size em .hero h1". */
   descricao: string
 }

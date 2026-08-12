@@ -7,12 +7,13 @@ import postcss from 'postcss'
 import { load, index } from '../../src/server/load.js'
 import { findMedia } from '../../src/server/convention.js'
 import { Editor } from '../../src/server/apply.js'
+import { folhaParaRegraNova } from '../../src/server/policy.js'
 
 const fixture = (n: string) => fileURLToPath(new URL(`../fixtures/${n}`, import.meta.url))
 
 function reparse(html: string) {
   const ctx = index(html)
-  expect(() => postcss.parse(ctx.css)).not.toThrow()
+  expect(() => postcss.parse(ctx.fontes[0]!.css)).not.toThrow()
   return ctx
 }
 
@@ -29,7 +30,7 @@ describe('addRuleTo', () => {
   it('cria regra dentro de @media que já existe', () => {
     const ctx = load(fixture('minimo.html'))
     const ed = new Editor(ctx)
-    ed.addRuleTo(findMedia(ctx, '(max-width: 600px)')!, '.chip', { 'font-size': '12px' })
+    ed.addRuleTo(findMedia(ctx.fontes[0]!, '(max-width: 600px)')!, '.chip', { 'font-size': '12px' })
     const out = ed.toString()
 
     expect(out).toContain('.chip { font-size: 12px; }')
@@ -47,12 +48,12 @@ describe('addRuleTo', () => {
 })
 
 describe('addRuleTo — regra na raiz nunca pode cair depois do @media (C2)', () => {
-  it('regra nova ancorada em ctx.root entra ANTES do primeiro @media, não depois', () => {
+  it('regra nova ancorada em ctx.fontes[0]!.root entra ANTES do primeiro @media, não depois', () => {
     const ctx = load(fixture('minimo.html'))
     const ed = new Editor(ctx)
     // reproduz o cenário do defeito: elemento com propriedade herdada
     // (sem regra dona), largura desktop, media: null — nível 3 na raiz.
-    ed.addRuleTo(ctx.root, 'body > div.card:nth-child(4)', { 'font-size': '18px' })
+    ed.addRuleTo(ctx.fontes[0]!.root, 'body > div.card:nth-child(4)', { 'font-size': '18px' })
     const out = ed.toString()
 
     const iNova = out.indexOf('body > div.card:nth-child(4)')
@@ -65,10 +66,10 @@ describe('addRuleTo — regra na raiz nunca pode cair depois do @media (C2)', ()
     reparse(out)
   })
 
-  it('regra criada DENTRO de um @media (container != ctx.root) continua indo para o fim daquele bloco', () => {
+  it('regra criada DENTRO de um @media (container != ctx.fontes[0]!.root) continua indo para o fim daquele bloco', () => {
     const ctx = load(fixture('minimo.html'))
     const ed = new Editor(ctx)
-    ed.addRuleTo(findMedia(ctx, '(max-width: 600px)')!, '.nova-no-media', { 'font-size': '12px' })
+    ed.addRuleTo(findMedia(ctx.fontes[0]!, '(max-width: 600px)')!, '.nova-no-media', { 'font-size': '12px' })
     const out = ed.toString()
 
     const i600 = out.indexOf('@media (max-width: 600px)')
@@ -95,7 +96,7 @@ describe('addRuleTo — regra na raiz nunca pode cair depois do @media (C2)', ()
 </html>`
     const ctx = index(html)
     const ed = new Editor(ctx)
-    ed.addRuleTo(ctx.root, '.nova', { color: 'green' })
+    ed.addRuleTo(ctx.fontes[0]!.root, '.nova', { color: 'green' })
     const out = ed.toString()
 
     expect(out.indexOf('.nova {')).toBeGreaterThan(out.indexOf('.b {'))
@@ -124,7 +125,7 @@ describe('addRuleTo — regra na raiz nunca pode cair depois do @media (C2)', ()
 </html>`
     const ctx = index(html)
     const ed = new Editor(ctx)
-    expect(() => ed.addRuleTo(ctx.root, '.nova', { color: 'red' })).toThrow(/não há regra base/)
+    expect(() => ed.addRuleTo(ctx.fontes[0]!.root, '.nova', { color: 'red' })).toThrow(/não há regra base/)
   })
 })
 
@@ -132,7 +133,7 @@ describe('ensureMedia', () => {
   it('reaproveita o bloco quando o breakpoint já existe', () => {
     const ctx = load(fixture('minimo.html'))
     const ed = new Editor(ctx)
-    ed.ensureMedia(600, 'max', '.chip', { 'font-size': '12px' })
+    ed.ensureMedia(folhaParaRegraNova(ctx)!, 600, 'max', '.chip', { 'font-size': '12px' })
     const out = ed.toString()
     expect((out.match(/@media \(max-width: 600px\)/g) ?? []).length).toBe(1)
     reparse(out)
@@ -141,7 +142,7 @@ describe('ensureMedia', () => {
   it('cria bloco novo na ordem desktop-first (max-width decrescente)', () => {
     const ctx = load(fixture('minimo.html'))
     const ed = new Editor(ctx)
-    const r = ed.ensureMedia(400, 'max', '.titulo', { 'font-size': '24px' })
+    const r = ed.ensureMedia(folhaParaRegraNova(ctx)!, 400, 'max', '.titulo', { 'font-size': '24px' })
     const out = ed.toString()
 
     expect(r.placedAfter).toBe(600)
@@ -161,7 +162,7 @@ describe('ensureMedia', () => {
     // breakpoint já pertencia à mesma fonte que vai receber o bloco novo.
     const ctx = load(fixture('minimo.html'))
     const ed = new Editor(ctx)
-    const r = ed.ensureMedia(400, 'max', '.titulo', { 'font-size': '24px' })
+    const r = ed.ensureMedia(folhaParaRegraNova(ctx)!, 400, 'max', '.titulo', { 'font-size': '24px' })
     const out = ed.toString()
 
     expect(r.placedAfter).toBe(600)
@@ -176,7 +177,7 @@ describe('ensureMedia', () => {
   it('bloco novo mais largo entra ANTES dos existentes em desktop-first', () => {
     const ctx = load(fixture('minimo.html'))
     const ed = new Editor(ctx)
-    const r = ed.ensureMedia(1200, 'max', '.titulo', { 'font-size': '48px' })
+    const r = ed.ensureMedia(folhaParaRegraNova(ctx)!, 1200, 'max', '.titulo', { 'font-size': '48px' })
     const out = ed.toString()
 
     expect(r.placedAfter).toBe('início')
@@ -187,7 +188,7 @@ describe('ensureMedia', () => {
   it('no arquivo real, cria @media 480 entre o 760 e o prefers-reduced-motion', () => {
     const ctx = load(fixture('landing.html'))
     const ed = new Editor(ctx)
-    ed.ensureMedia(480, 'max', '.hero h1', { 'font-size': '28px' })
+    ed.ensureMedia(folhaParaRegraNova(ctx)!, 480, 'max', '.hero h1', { 'font-size': '28px' })
     const out = ed.toString()
 
     const i760 = out.indexOf('@media (max-width: 760px)')
@@ -198,15 +199,15 @@ describe('ensureMedia', () => {
 
     const ctx2 = reparse(out)
     let antes = 0, depois = 0
-    ctx.root.walkRules(() => { antes++; return undefined })
-    ctx2.root.walkRules(() => { depois++; return undefined })
+    ctx.fontes[0]!.root.walkRules(() => { antes++; return undefined })
+    ctx2.fontes[0]!.root.walkRules(() => { depois++; return undefined })
     expect(depois).toBe(antes + 1)
   })
 
   it('bloco novo sem âncora (desktop-first) tem indentação correta', () => {
     const ctx = load(fixture('minimo.html'))
     const ed = new Editor(ctx)
-    ed.ensureMedia(1200, 'max', '.titulo', { 'font-size': '48px' })
+    ed.ensureMedia(folhaParaRegraNova(ctx)!, 1200, 'max', '.titulo', { 'font-size': '48px' })
     const out = ed.toString()
 
     // Extract indentation without imposing a specific quantity
@@ -237,7 +238,7 @@ describe('ensureMedia', () => {
 
     const ctx = index(html)
     const ed = new Editor(ctx)
-    ed.ensureMedia(200, 'min', '.card', { 'padding': '8px' })
+    ed.ensureMedia(folhaParaRegraNova(ctx)!, 200, 'min', '.card', { 'padding': '8px' })
     const out = ed.toString()
 
     // Check order: 200 < 600 < 900
@@ -287,7 +288,7 @@ describe('ensureMedia não pega âncora emprestada de outra fonte (Critical do r
       // components.css — o <style> do HTML não tem NENHUM. Sem o filtro por
       // fonte, o 500px externo seria pego como âncora e escrito com o
       // offset errado (base do HTML + offset do .css).
-      expect(() => ed.ensureMedia(400, 'max', '.titulo', { 'font-size': '18px' }))
+      expect(() => ed.ensureMedia(folhaParaRegraNova(ctx)!, 400, 'max', '.titulo', { 'font-size': '18px' }))
         .toThrow(/nenhum @media com max-width nesta fonte/)
 
       // a recusa acontece ANTES de qualquer escrita: nada foi tocado
@@ -324,7 +325,7 @@ describe('ensureMedia não pega âncora emprestada de outra fonte (Critical do r
       // (é o mais próximo de 650 por baixo, em desktop-first) — com o
       // filtro, só 900/600 (do HTML) entram na disputa, e a âncora correta
       // é 900 (o menor que ainda é maior que 650).
-      const r = ed.ensureMedia(650, 'max', '.titulo', { 'font-size': '17px' })
+      const r = ed.ensureMedia(folhaParaRegraNova(ctx)!, 650, 'max', '.titulo', { 'font-size': '17px' })
       expect(r.placedAfter).toBe(900)
 
       const out = ed.toString()

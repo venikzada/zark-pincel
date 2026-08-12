@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs'
+import { readFileSync, realpathSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { basename } from 'node:path'
 import * as parse5 from 'parse5'
@@ -33,23 +33,21 @@ export interface DocContext {
   html: string
   doc: unknown
   sha: string // sha do HTML (inalterado)
+  /**
+   * Caminho REAL do arquivo HTML em edição — o mesmo `arquivo` que uma fonte
+   * inline (`<style>`) deste documento carrega. É a chave do `MagicString` do
+   * HTML no `Editor` e o que diz a `serve.ts` qual dos arquivos gravados é o
+   * HTML (o único cujo sha o cliente conhece). Vazio no contexto montado por
+   * `index()`, que não tem arquivo em disco.
+   *
+   * Existe porque o HTML deixou de ser sinônimo de "onde o CSS mora": um
+   * documento cujo CSS vive todo em `.css` externo não tem NENHUMA fonte
+   * inline, e ainda assim é nele que a classe modificadora do "só este" e a
+   * edição de texto precisam ser gravadas.
+   */
+  arquivoHtml: string
   fontes: FonteCss[]
   ignoradas: FolhaIgnorada[]
-  /**
-   * @deprecated Derivado da PRIMEIRA fonte inline (bloco `<style>`) — o
-   * mesmo bloco que `CSSselect.selectOne('style', doc)` devolvia antes de
-   * `ctx.fontes` existir, byte a byte. Exige
-   * que exista pelo menos uma — sem `<style>` no documento, `load()`/`index()`
-   * lançam antes de este campo existir, mesmo que haja folhas `.css`
-   * externas válidas em `fontes`. Existe só para a transição — os
-   * consumidores que ainda não migraram para N fontes leem daqui. Sai
-   * quando o último deles migrar.
-   */
-  css: string
-  /** @deprecated Ver `css`. */
-  root: Root
-  /** @deprecated Ver `css`. */
-  cssStart: number
 }
 
 interface NoDeStyle {
@@ -68,18 +66,8 @@ const mapaMotivo: Record<FolhaIgnorada['motivo'], string> = {
   'auto-referencia': 'aponta para o próprio HTML',
 }
 
-/**
- * Monta a mensagem de erro quando nenhuma fonte de CSS sobrou editável.
- * `externasSemInline` cobre o caso em que folhas `.css` locais foram
- * encontradas e são válidas, mas não há bloco `<style>` no documento — hoje
- * só a fonte inline pode ser a de compatibilidade, então mesmo com um `.css`
- * de verdade no disco o documento ainda é recusado.
- */
-function mensagemSemFonte(
-  rotulo: string,
-  ignoradas: FolhaIgnorada[],
-  externasSemInline: FonteDescoberta[] = [],
-): string {
+/** Monta a mensagem de erro quando nenhuma fonte de CSS sobrou editável. */
+function mensagemSemFonte(rotulo: string, ignoradas: FolhaIgnorada[]): string {
   const linhas = [
     `Nenhum CSS editável encontrado em ${rotulo}.`,
     'Procurei um bloco <style> e folhas .css locais.',
@@ -88,12 +76,6 @@ function mensagemSemFonte(
     linhas.push('Ignoradas:')
     for (const i of ignoradas) {
       linhas.push(`  - ${i.href} (${mapaMotivo[i.motivo]})`)
-    }
-  }
-  if (externasSemInline.length > 0) {
-    linhas.push('Encontradas, mas ainda não editáveis nesta versão (sem <style> no documento):')
-    for (const f of externasSemInline) {
-      linhas.push(`  - ${f.arquivo}`)
     }
   }
   return linhas.join('\n')
@@ -206,63 +188,42 @@ function construirFontes(
   return { fontes, ignoradas }
 }
 
-/**
- * Fonte usada pelos campos de compatibilidade: sempre a PRIMEIRA fonte
- * inline. `montarContexto` garante que existe pelo menos uma antes de
- * chamar esta função — sem fonte inline, o documento é recusado bem antes
- * de chegar aqui, porque o resto do motor (Editor, findRule, etc.) ainda
- * monta o `MagicString`/faz `walkRules` só sobre `ctx.root`/`ctx.cssStart`,
- * que descrevem o HTML. Apontar essa compat pra uma fonte de arquivo faria
- * o motor escrever offsets do `.css` por cima do HTML — corrupção
- * silenciosa (é exatamente esse o bug que esta função existe pra evitar).
- *
- * PRIMEIRA, e não a última, porque o contrato desta branch é INÉRCIA: até
- * aqui a compat era `CSSselect.selectOne('style', doc)`, que devolve o
- * primeiro `<style>` do documento. Escolher "a que vence a cascata" é uma
- * mudança de comportamento deliberada, e ela pertence à parte 2, junto com o
- * tratamento de cascata de verdade. Com a última, um `<style>` dentro de um
- * `<svg>` inline (o que o Figma/Illustrator exporta) passaria a ser a folha
- * editada, escondendo as regras do `<head>` e anexando regra nova dentro do
- * `<svg>`.
- */
-function fonteCompat(fontes: FonteCss[]): FonteCss {
-  for (const f of fontes) {
-    if (f.tipo === 'inline') return f
-  }
-  // montarContexto já garantiu uma fonte inline antes de chamar — não deveria acontecer.
-  throw new Error('Fonte de compatibilidade sem bloco <style> — bug interno em montarContexto.')
-}
-
-function montarContexto(doc: unknown, html: string, descoberta: { fontes: FonteDescoberta[]; ignoradas: FolhaIgnorada[] }, rotulo: string): DocContext {
+function montarContexto(
+  doc: unknown,
+  html: string,
+  arquivoHtml: string,
+  descoberta: { fontes: FonteDescoberta[]; ignoradas: FolhaIgnorada[] },
+  rotulo: string,
+): DocContext {
   const shaHtml = createHash('sha256').update(html).digest('hex')
 
   if (descoberta.fontes.length === 0) {
     throw new Error(mensagemSemFonte(rotulo, descoberta.ignoradas))
   }
 
-  // A compat (ctx.css/ctx.root/ctx.cssStart) só pode descrever o HTML — o
-  // resto do motor ainda escreve em cima dela como se fosse o único CSS.
-  // Sem bloco <style>, mesmo com folhas .css válidas em ctx.fontes, o
-  // documento continua sendo recusado (comportamento idêntico ao de antes
-  // desta task: HTML sem <style> nunca foi editável).
-  const temFonteInline = descoberta.fontes.some(f => f.tipo === 'inline')
-  if (!temFonteInline) {
-    const externas = descoberta.fontes.filter(f => f.tipo === 'arquivo')
-    throw new Error(mensagemSemFonte(rotulo, descoberta.ignoradas, externas))
-  }
-
   const { fontes, ignoradas: ilegiveis } = construirFontes(descoberta.fontes, html, shaHtml)
-  const compat = fonteCompat(fontes)
 
   return {
     html,
     doc,
     sha: shaHtml,
+    arquivoHtml,
     fontes,
     ignoradas: [...descoberta.ignoradas, ...ilegiveis],
-    css: compat.css,
-    root: compat.root,
-    cssStart: compat.base,
+  }
+}
+
+/**
+ * Caminho REAL do HTML — a mesma resolução que `descobrirFontes` faz para
+ * carimbar `arquivo` na fonte inline. Precisa ser IDÊNTICA às duas, senão o
+ * `Editor` abriria dois `MagicString` para o mesmo arquivo (um pela fonte
+ * inline, outro pelo `arquivoHtml`) e a segunda gravação perderia a primeira.
+ */
+function caminhoRealDoHtml(file: string): string {
+  try {
+    return realpathSync(file)
+  } catch {
+    return file
   }
 }
 
@@ -271,29 +232,56 @@ export function load(file: string): DocContext {
   const html = readFileSync(file, 'utf8')
   const doc = parse5.parse(html, { treeAdapter: h2, sourceCodeLocationInfo: true })
   const descoberta = descobrirFontes(doc, html, file)
-  return montarContexto(doc, html, descoberta, basename(file))
+  return montarContexto(doc, html, caminhoRealDoHtml(file), descoberta, basename(file))
 }
 
 /**
  * Mesma coisa, a partir do texto — usado pelo watcher e pelos testes.
  * Sem arquivo em disco, produz um contexto só com as fontes inline (`<link>`
- * não tem pasta contra a qual resolver).
+ * não tem pasta contra a qual resolver), e `arquivoHtml` fica vazio — o mesmo
+ * `arquivo` vazio que as fontes inline daqui carregam.
  */
 export function index(html: string): DocContext {
   const doc = parse5.parse(html, { treeAdapter: h2, sourceCodeLocationInfo: true })
   const descoberta = { fontes: fontesInline(doc), ignoradas: [] as FolhaIgnorada[] }
-  return montarContexto(doc, html, descoberta, 'HTML fornecido')
+  return montarContexto(doc, html, '', descoberta, 'HTML fornecido')
+}
+
+/**
+ * O CSS de cada bloco `<style>` de um HTML, na ordem do documento — sem
+ * exigir que exista algum. Serve a quem só precisa VALIDAR o CSS de um HTML
+ * que ainda não é um documento carregado (`write.ts`, antes de gravar): um
+ * HTML cujo CSS mora todo em `.css` externo tem zero blocos, e isso deixou de
+ * ser motivo para recusa.
+ */
+export function blocosDeStyle(html: string): string[] {
+  const doc = parse5.parse(html, { treeAdapter: h2, sourceCodeLocationInfo: true })
+  return fontesInline(doc).map(f => html.slice(f.base, f.fim))
+}
+
+/** O texto e o sha ORIGINAIS (do carregamento) de um arquivo deste documento. */
+export interface ArquivoDoDocumento {
+  texto: string
+  sha: string
+}
+
+/**
+ * O que o disco precisa ter para que uma gravação neste arquivo seja segura,
+ * e o texto contra o qual desfazer. Para o próprio HTML vem de `ctx.html`/
+ * `ctx.sha` (o sha que o cliente conhece); para uma folha, do arquivo dela
+ * lido no carregamento. Lança para arquivo que não pertence ao documento —
+ * gravar num arquivo sem sha conhecido seria gravar sem trava nenhuma.
+ */
+export function arquivoDoDocumento(ctx: DocContext, arquivo: string): ArquivoDoDocumento {
+  if (arquivo === ctx.arquivoHtml) return { texto: ctx.html, sha: ctx.sha }
+  const fonte = ctx.fontes.find(f => f.arquivo === arquivo)
+  if (!fonte) throw new Error(`${arquivo} não é um arquivo deste documento — sem sha para conferir`)
+  return { texto: fonte.textoDoArquivo, sha: fonte.sha }
 }
 
 /** Offset absoluto DENTRO DO ARQUIVO da fonte. */
-export function abs(fonte: FonteCss, cssOffset: number): number
-/** @deprecated Use `abs(fonte, cssOffset)`. Continua funcionando sobre a fonte derivada por compatibilidade. */
-export function abs(ctx: DocContext, cssOffset: number): number
-export function abs(x: FonteCss | DocContext, cssOffset: number): number {
-  if ('fontes' in x) {
-    return x.cssStart + cssOffset
-  }
-  return x.base + cssOffset
+export function abs(fonte: FonteCss, cssOffset: number): number {
+  return fonte.base + cssOffset
 }
 
 /** A fonte a que uma regra pertence — comparação de identidade de `root`, nunca de caminho de arquivo. */

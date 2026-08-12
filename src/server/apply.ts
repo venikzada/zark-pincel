@@ -27,17 +27,6 @@ function fonteObrigatoria(ctx: DocContext, rule: Rule): FonteCss {
 }
 
 /**
- * A fonte inline (bloco `<style>`) de compatibilidade — usada pelas
- * operações que sempre editam o HTML em si (classe no elemento, texto),
- * nunca uma regra de CSS.
- */
-function fonteHtml(ctx: DocContext): FonteCss {
-  const fonte = ctx.fontes.find(f => f.tipo === 'inline')
-  if (!fonte) throw new Error('nenhuma fonte inline (HTML) disponível neste contexto')
-  return fonte
-}
-
-/**
  * Acumula todas as edições num `MagicString` POR ARQUIVO, sobre o texto
  * ORIGINAL desse arquivo. Dois `<style>` no mesmo HTML são duas fontes que
  * compartilham o mesmo arquivo — e por isso o mesmo `MagicString`; dois
@@ -62,18 +51,41 @@ export class Editor {
     return out
   }
 
-  /** @deprecated Só o arquivo HTML. Existe enquanto serve.ts não migra (Task 4). */
+  /**
+   * Conteúdo final SÓ do arquivo HTML. Quem grava usa `arquivosAlterados()`
+   * (todos os arquivos tocados); este atalho existe para quem pergunta
+   * especificamente pelo HTML — inclusive quando ele não recebeu edição
+   * nenhuma, caso em que devolve o texto original.
+   */
   toString(): string {
-    return this.msFor(fonteHtml(this.ctx)).toString()
+    // Sem `msDoArquivo` de propósito: só LER o HTML não pode registrá-lo como
+    // arquivo tocado — `arquivosAlterados()` é a lista do que vai pro disco.
+    const ms = this.msPorArquivo.get(this.ctx.arquivoHtml)
+    return ms ? ms.toString() : this.ctx.html
+  }
+
+  private msDoArquivo(arquivo: string, textoOriginal: string): MagicString {
+    let ms = this.msPorArquivo.get(arquivo)
+    if (!ms) {
+      ms = new MagicString(textoOriginal)
+      this.msPorArquivo.set(arquivo, ms)
+    }
+    return ms
   }
 
   private msFor(fonte: FonteCss): MagicString {
-    let ms = this.msPorArquivo.get(fonte.arquivo)
-    if (!ms) {
-      ms = new MagicString(fonte.textoDoArquivo)
-      this.msPorArquivo.set(fonte.arquivo, ms)
-    }
-    return ms
+    return this.msDoArquivo(fonte.arquivo, fonte.textoDoArquivo)
+  }
+
+  /**
+   * O `MagicString` do arquivo HTML — usado pelas operações que editam a
+   * MARCAÇÃO (classe no elemento, texto), nunca uma regra de CSS. Vem de
+   * `ctx.arquivoHtml`/`ctx.html`, não de uma fonte inline: um documento cujo
+   * CSS mora todo em `.css` externo não tem `<style>` nenhum e mesmo assim
+   * precisa receber a classe modificadora do "só este".
+   */
+  private msDoHtml(): MagicString {
+    return this.msDoArquivo(this.ctx.arquivoHtml, this.ctx.html)
   }
 
   /** Nível 1 da política: a declaração existe, troca só o valor. */
@@ -127,17 +139,19 @@ export class Editor {
     const nodes = container.nodes
     if (!nodes || nodes.length === 0) throw new Error('container vazio não é suportado no M1')
 
-    // Quando o container é a RAIZ do documento, a regra nova não pode ser
+    // Quando o container é a RAIZ da folha, a regra nova não pode ser
     // ancorada no último filho às cegas: num arquivo desktop-first o último
     // filho da raiz costuma ser o @media mais estreito, e ancorar ali faz a
     // regra nova nascer DEPOIS de todo @media — vencendo o responsivo por
     // ordem de origem (mesma especificidade, quem vem depois ganha). A regra
     // de nível 3 sem @media é uma regra BASE; ela precisa entrar antes do
     // primeiro @media, ou seja, depois do último filho top-level que NÃO é
-    // at-rule. Dentro de um @media (container !== ctx.root) o comportamento
-    // de sempre — ancorar no último filho — continua correto.
+    // at-rule. Dentro de um @media (container !== raiz da folha) o
+    // comportamento de sempre — ancorar no último filho — continua correto.
+    // A raiz comparada é a DA FONTE do container, não a de uma folha
+    // qualquer: com N folhas, cada uma tem a sua.
     let last: (typeof nodes)[number]
-    if (container === this.ctx.root) {
+    if (container === fonte.root) {
       const base = [...nodes].reverse().find(n => n.type !== 'atrule')
       if (!base) {
         // Nenhuma regra base no arquivo pra servir de âncora: TODO filho
@@ -195,7 +209,7 @@ export class Editor {
     const startTag = el.sourceCodeLocation?.startTag
     if (!startTag) throw new Error(`elemento ${zkId} não tem tag de abertura no arquivo`)
 
-    const ms = this.msFor(fonteHtml(this.ctx))
+    const ms = this.msDoHtml()
 
     // Offsets de `startTag`/`startTag.attrs` vêm do parse5 sobre o HTML
     // INTEIRO (não do CSS), logo já são absolutos — diferente dos offsets de
@@ -214,11 +228,17 @@ export class Editor {
   }
 
   /**
-   * Garante que existe um @media para o breakpoint e põe a regra dentro dele.
-   * Bloco novo entra respeitando a convenção do arquivo:
+   * Garante que existe um @media para o breakpoint NA FONTE informada e põe a
+   * regra dentro dele. Bloco novo entra respeitando a convenção do arquivo:
    * desktop-first => max-width decrescente; mobile-first => min-width crescente.
+   *
+   * A fonte é PARÂMETRO, não escolha interna: com N folhas, "onde nasce uma
+   * regra nova" é decisão da política (policy.ts), e o Editor nunca deve
+   * adivinhá-la — adivinhar foi exatamente o que fez o bloco novo nascer na
+   * folha errada enquanto existia a fonte de compatibilidade.
    */
   ensureMedia(
+    fonte: FonteCss,
     px: number,
     kind: 'min' | 'max',
     selector: string,
@@ -226,16 +246,13 @@ export class Editor {
   ): { placedAfter: number | 'início' } {
     const params = `(${kind}-width: ${px}px)`
 
-    const existente = findMedia(this.ctx, params)
+    const existente = findMedia(fonte, params)
     if (existente) {
       this.addRuleTo(existente, selector, decls)
       return { placedAfter: px }
     }
 
     const info = detectConvention(this.ctx)
-    // `detectConvention`/`findMedia` sempre buscam/escrevem em `ctx.root` — a
-    // fonte de compatibilidade — logo é dela que este bloco novo nasce.
-    const fonte = fonteDoContainer(this.ctx, this.ctx.root)
     // FILTRO OBRIGATÓRIO por fonte: `info.bps` agora traz breakpoints de
     // QUALQUER fonte do documento (Task 3), mas `b.node.source` tem offsets
     // relativos ao texto DAQUELA fonte — pegar emprestado um nó de outra
@@ -289,7 +306,7 @@ export class Editor {
    * esse é o caso do elemento sem conteúdo, então usamos `appendLeft` ali.
    */
   overwriteRange(inicio: number, fim: number, texto: string): void {
-    const ms = this.msFor(fonteHtml(this.ctx))
+    const ms = this.msDoHtml()
     if (inicio === fim) ms.appendLeft(inicio, texto)
     else ms.overwrite(inicio, fim, texto)
     this.edits++
