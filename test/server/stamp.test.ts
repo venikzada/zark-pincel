@@ -176,4 +176,56 @@ describe('stamp', () => {
     const regrasDoNavegador = JSON.parse(m![1]!) as { selector: string }[]
     expect(regrasDoNavegador.some(r => r.selector === '[data-x="</script>"]')).toBe(true)
   })
+
+  describe('leitura sobre N fontes (M5 parte 2)', () => {
+    it('__ZK_RULES traz as regras das DUAS folhas, e as da folha 1 vêm DEPOIS das da folha 0', () => {
+      const html = `<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <style>.a { color: red; }</style>
+  <style>.b { color: blue; }</style>
+</head>
+<body>
+  <div class="a">x</div>
+  <div class="b">y</div>
+</body>
+</html>`
+      const ctx = index(html)
+      const s = stamp(ctx, '/* overlay */')
+
+      const ra = s.rules.find(r => r.selector === '.a')
+      const rb = s.rules.find(r => r.selector === '.b')
+      expect(ra).toBeDefined()
+      expect(rb).toBeDefined()
+      // carimba com o número da ORDEM da fonte de origem
+      expect(ra?.fonte).toBe(0)
+      expect(rb?.fonte).toBe(1)
+      // e a posição no array também respeita a ordem das fontes: .a (folha 0)
+      // aparece ANTES de .b (folha 1)
+      expect(s.rules.indexOf(ra!)).toBeLessThan(s.rules.indexOf(rb!))
+    })
+
+    it('regressão: documento de uma fonte só produz __ZK_RULES idêntico ao de antes — comparado com um literal', () => {
+      const html = `<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <style>
+    .titulo { font-size: 2rem; }
+    .chip { color: red; }
+  </style>
+</head>
+<body>
+  <div class="titulo">a</div>
+  <span class="chip">b</span>
+</body>
+</html>`
+      const ctx = index(html)
+      const s = stamp(ctx, '/* overlay */')
+
+      expect(s.rules).toEqual([
+        { selector: '.titulo', media: null, props: ['font-size'], values: { 'font-size': '2rem' }, fonte: 0 },
+        { selector: '.chip', media: null, props: ['color'], values: { color: 'red' }, fonte: 0 },
+      ])
+    })
+  })
 })

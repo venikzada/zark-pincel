@@ -1,5 +1,8 @@
 import { describe, it, expect } from 'vitest'
 import { fileURLToPath } from 'node:url'
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { load, index } from '../../src/server/load.js'
 import { detectConvention, findRule, findMedia, parseMediaQuery } from '../../src/server/convention.js'
 
@@ -115,5 +118,103 @@ describe('findRule ignora regra dentro de @supports/@keyframes/@layer (I1)', () 
     const ctx = index(soDentro)
     expect(findRule(ctx, '.only-supports')).toBeNull()
     expect(findRule(ctx, '0%')).toBeNull()
+  })
+})
+
+describe('leitura sobre N fontes (M5 parte 2)', () => {
+  it('.card nas DUAS folhas — findRule devolve o da folha de ORDEM MAIOR (quem vence a cascata)', () => {
+    const html = `<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <style>.card { padding: 8px; }</style>
+  <style>.card { padding: 16px; }</style>
+</head>
+<body><div class="card">a</div></body>
+</html>`
+    const ctx = index(html)
+    const achada = findRule(ctx, '.card')
+    expect(achada).not.toBeNull()
+
+    // é a declaração da SEGUNDA folha (16px), não a da primeira (8px) —
+    // devolver a primeira era o defeito adiado desde o M1.
+    const decl = achada!.nodes.find(n => n.type === 'decl' && n.prop === 'padding')
+    expect(decl && 'value' in decl ? decl.value : null).toBe('16px')
+
+    // confirma que a regra achada pertence mesmo à fonte de ordem 1, não à 0
+    const fonteDaAchada = ctx.fontes.find(f => f.root === achada!.root())
+    expect(fonteDaAchada?.ordem).toBe(1)
+  })
+
+  it('.card só na folha EXTERNA (a fonte inline não tem .card) — findRule acha lá', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'convention-'))
+    try {
+      const css = join(dir, 'components.css')
+      const html = join(dir, 'index.html')
+      writeFileSync(css, '.card { padding: 16px; }\n', 'utf8')
+      writeFileSync(html, `<html><head>
+<link rel="stylesheet" href="components.css">
+<style>.titulo { font-size: 20px; }</style>
+</head><body><div class="card"><h1 class="titulo">Oi</h1></div></body></html>
+`, 'utf8')
+      const ctx = load(html)
+
+      const achada = findRule(ctx, '.card')
+      expect(achada).not.toBeNull()
+      const fonteDaAchada = ctx.fontes.find(f => f.root === achada!.root())
+      expect(fonteDaAchada?.tipo).toBe('arquivo')
+      // `realpathSync`: no macOS /tmp é symlink pra /private/tmp — a fonte
+      // guarda o caminho REAL (é nele que a gravação faz `rename`), então a
+      // comparação também precisa passar pelo real, não pelo caminho cru.
+      expect(fonteDaAchada?.arquivo).toBe(realpathSync(css))
+
+      // a fonte inline (.titulo) não tem `.card` — confirma que a busca não
+      // parou cedo demais nem inventou uma correspondência que não existe
+      expect(findRule(ctx, '.titulo')).not.toBeNull()
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('detectConvention soma os @media das DUAS folhas, não só da fonte de compatibilidade', () => {
+    const html = `<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <style>@media (max-width: 900px) { .a { color: red; } }</style>
+  <style>
+    @media (max-width: 600px) { .b { color: blue; } }
+    @media (max-width: 400px) { .c { color: green; } }
+  </style>
+</head>
+<body></body>
+</html>`
+    const ctx = index(html)
+    const info = detectConvention(ctx)
+
+    // 3 @media no total, espalhados pelas DUAS folhas — se detectConvention
+    // só olhasse a fonte de compatibilidade (a primeira <style>), veria 1
+    // max-width, não 3, e a convenção do PROJETO ficaria errada.
+    expect(info.max).toBe(3)
+    expect(info.min).toBe(0)
+    expect(info.convention).toBe('desktop-first')
+    expect(info.bps).toHaveLength(3)
+    expect(info.bps.map(b => b.px).sort((a, b) => a - b)).toEqual([400, 600, 900])
+  })
+
+  it('findMedia(fonte, params) busca só dentro da fonte informada — @media na folha 0 não aparece pela folha 1', () => {
+    const html = `<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <style>@media (max-width: 900px) { .a { color: red; } }</style>
+  <style>@media (max-width: 600px) { .b { color: blue; } }</style>
+</head>
+<body></body>
+</html>`
+    const ctx = index(html)
+    const [fonte0, fonte1] = ctx.fontes
+
+    expect(findMedia(fonte0!, '(max-width: 900px)')).not.toBeNull()
+    expect(findMedia(fonte0!, '(max-width: 600px)')).toBeNull()   // está na OUTRA folha
+    expect(findMedia(fonte1!, '(max-width: 600px)')).not.toBeNull()
+    expect(findMedia(fonte1!, '(max-width: 900px)')).toBeNull()
   })
 })

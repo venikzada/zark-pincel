@@ -21,6 +21,18 @@ export interface StampedRule {
    * existia (`props`), nunca o que estava escrito nela.
    */
   values?: Record<string, string>
+  /**
+   * `ordem` (`FonteCss.ordem`) da fonte de onde esta regra veio — a posição
+   * dela na cascata. Sem isto, o cliente não tem como saber que a regra que
+   * ele está vendo em `.card` é a de `tokens.css` (ordem 0) ou a de
+   * `components.css` (ordem 1) que a sobrescreve — e as duas podem aparecer
+   * em `__ZK_RULES` com o mesmo seletor.
+   *
+   * Opcional pela MESMA razão de `values`: não quebrar os literais de teste
+   * (client-side, que constroem `StampedRule` à mão) escritos antes desta
+   * extensão — `stamp()` sempre preenche.
+   */
+  fonte?: number
 }
 
 export interface Stamped {
@@ -63,19 +75,28 @@ export function stamp(ctx: DocContext, overlayScript: string, arquivo = ''): Sta
   }
 
   const rules: StampedRule[] = []
-  ctx.root.walkRules(r => {
-    // Regra dentro de @supports/@keyframes/@layer/@container não é a regra
-    // da raiz — expô-la em __ZK_RULES faz o cliente achar que ela governa,
-    // pedir gravação nela, e a tela não mudar (I1). Omitimos por completo.
-    if (!isEditableRule(r)) return
-    const decls = r.nodes.filter((n): n is Declaration => n.type === 'decl')
-    rules.push({
-      selector: r.selector,
-      media: mediaOf(r),
-      props: decls.map(d => d.prop),
-      values: Object.fromEntries(decls.map(d => [d.prop, d.value])),
+  // Em ordem CRESCENTE de `ordem` (a cascata) — a regra de uma folha
+  // posterior (ex.: components.css) precisa aparecer DEPOIS da de uma folha
+  // anterior (ex.: tokens.css) em __ZK_RULES, espelhando a ordem que o
+  // navegador usa pra decidir quem vence.
+  const fontesEmOrdem = [...ctx.fontes].sort((a, b) => a.ordem - b.ordem)
+  for (const fonte of fontesEmOrdem) {
+    fonte.root.walkRules(r => {
+      // Regra dentro de @supports/@keyframes/@layer/@container não é a
+      // regra da raiz — expô-la em __ZK_RULES faz o cliente achar que ela
+      // governa, pedir gravação nela, e a tela não mudar (I1). Omitimos por
+      // completo.
+      if (!isEditableRule(r)) return
+      const decls = r.nodes.filter((n): n is Declaration => n.type === 'decl')
+      rules.push({
+        selector: r.selector,
+        media: mediaOf(r),
+        props: decls.map(d => d.prop),
+        values: Object.fromEntries(decls.map(d => [d.prop, d.value])),
+        fonte: fonte.ordem,
+      })
     })
-  })
+  }
 
   // Escapa "<" (equivalente dentro de JSON) para que um seletor contendo a
   // sequência "</script" não feche a tag mais cedo e derrube o overlay em
