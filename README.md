@@ -33,7 +33,9 @@ npm install -g zark-pincel
 zark-pincel caminho/do/index.html
 ```
 
-Funciona com **qualquer HTML da sua máquina** — não precisa ser um projeto preparado para isso.
+Funciona com **qualquer HTML estático da sua máquina** — não precisa ser um projeto preparado para isso.
+
+O CSS pode estar num bloco `<style>`, em arquivos `.css` separados, ou nos dois. Quando um elemento é governado por uma regra do `components.css`, é **nele** que a edição é gravada — o `index.html` não é tocado. Imagens, fontes e as outras páginas do projeto são servidas normalmente, então o que você edita é a sua página como ela é de verdade.
 
 O terminal imprime o endereço local (`http://localhost:PORTA`) e abre o navegador nele. Deixe o terminal aberto enquanto edita — é ele que grava no arquivo.
 
@@ -94,7 +96,9 @@ Além disso, o servidor guarda um `sha` do arquivo. Se alguém (você noutro edi
 
 Estes são limites reais da versão atual, não coisas "que já vão sair":
 
-- **Só HTML estático de arquivo único, com o CSS num `<style>` embutido.** Folha de estilo em arquivo `.css` separado, `<link>` externo, ou site montado por framework/build não são suportados.
+- **Só HTML estático.** Site montado por framework ou por passo de build não é suportado — a ferramenta edita o arquivo que você tem, e num projeto com build o arquivo que você tem não é o que vira a página.
+- **CSS remoto não é editável.** Uma folha vinda de CDN ou do Google Fonts não é um arquivo seu; a barra diz quantas ela não enxerga em vez de fingir que viu tudo.
+- **Folha que não vale para a tela fica de fora.** `<link media="print">` e afins são servidos ao navegador, mas não recebem edição — mexer ali não mudaria o que você está vendo.
 - **Elemento criado por JavaScript não é editável.** Ele não existe no arquivo fonte, então não há onde gravar. A barra bloqueia a seleção e explica em vez de fingir que salvou.
 - **Só Chrome/Chromium.** Outros navegadores não são testados nem suportados.
 - **Um arquivo por vez.** Não há navegação entre páginas do projeto dentro da ferramenta.

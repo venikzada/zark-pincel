@@ -1,6 +1,6 @@
 {
   "name": "zark-pincel",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Editor visual local para HTML estático: grava cada ajuste no arquivo fonte, na regra CSS certa e dentro do @media certo.",
   "license": "MIT",
   "author": "ZARK",
