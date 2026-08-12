@@ -5,9 +5,20 @@ import { index } from './load.js'
 
 export class ShaConflictError extends Error {
   readonly code = 409
-  constructor(message = 'o arquivo mudou no disco desde que foi carregado') {
-    super(message)
+  /**
+   * Arquivos que `writeAllAtomic` já tinha gravado no disco quando este erro
+   * foi lançado — vazio no caso comum (conflito na fase 1, antes de
+   * qualquer gravação). Quando não está vazio, o chamador está diante de um
+   * estado parcial de verdade: ver o comentário em `writeAllAtomic`.
+   */
+  readonly arquivosGravados: string[]
+  constructor(message = 'o arquivo mudou no disco desde que foi carregado', arquivosGravados: string[] = []) {
+    const sufixo = arquivosGravados.length > 0
+      ? ` — arquivos já gravados antes desta falha: ${arquivosGravados.join(', ')}`
+      : ''
+    super(message + sufixo)
     this.name = 'ShaConflictError'
+    this.arquivosGravados = arquivosGravados
   }
 }
 
@@ -145,6 +156,23 @@ export function writeAllAtomic(arquivos: ArquivoParaGravar[]): Map<string, strin
   // executa quando não há mais como falhar por sha/CSS de nenhum deles,
   // exceto uma mudança de última hora no disco, que a reconferência abaixo
   // ainda pega).
+  //
+  // Essa reconferência é POR ARQUIVO, não do lote inteiro — e é exatamente
+  // por isso que ela pode falhar DEPOIS de um `rename` anterior já ter
+  // acontecido: a janela entre a passada 1 (que validou o sha de TODOS) e o
+  // `rename` de um arquivo específico ainda existe, só é curta (milissegundos,
+  // não a chamada inteira). O caso de uso declarado desta ferramenta — um
+  // agente de IA escrevendo na mesma pasta enquanto o editor está aberto — é
+  // exatamente o que preenche essa janela.
+  //
+  // Deliberadamente NÃO revertemos o(s) `rename`(s) já feitos quando um
+  // arquivo seguinte falha: reversão tem os próprios modos de falha (o
+  // `rename` de volta também pode ser vítima da mesma corrida), e para uma
+  // janela de milissegundos isso é mais máquina do que o ganho justifica. Em
+  // vez de fingir atomicidade que não existe, o estado parcial vira
+  // CONHECIDO: `ShaConflictError.arquivosGravados` carrega a lista de quem já
+  // foi para o disco antes da falha, para quem pega o erro não ficar às
+  // cegas sobre o que já mudou.
   const resultado = new Map<string, string>()
   for (const a of arquivos) {
     const tmp = `${a.arquivo}.zk-tmp-${process.pid}-${randomBytes(4).toString('hex')}`
@@ -153,7 +181,10 @@ export function writeAllAtomic(arquivos: ArquivoParaGravar[]): Map<string, strin
 
       const aindaAtual = readFileSync(a.arquivo, 'utf8')
       if (sha256(aindaAtual) !== a.shaEsperado) {
-        throw new ShaConflictError(`o arquivo ${a.arquivo} mudou no disco desde que foi carregado`)
+        throw new ShaConflictError(
+          `o arquivo ${a.arquivo} mudou no disco desde que foi carregado`,
+          [...resultado.keys()],
+        )
       }
 
       renameSync(tmp, a.arquivo)
