@@ -258,9 +258,18 @@ function folhaDaUrl(ctx: DocContext, url: string | undefined): FonteCss | null {
 }
 
 /**
- * Tabela pequena e explícita: extensão conhecida → content-type. Extensão
- * fora daqui vira `application/octet-stream` — NUNCA `text/html`, que faria
- * o navegador tentar abrir o arquivo (uma fonte, um binário) como página.
+ * ALLOWLIST de extensão servível → content-type — não uma tabela de
+ * conveniência. Extensão que não está aqui NÃO é servida por esta rota (cai
+ * no HTML carimbado de sempre), nunca vira `application/octet-stream`.
+ *
+ * Por quê lista fechada, e não "tudo que não reconheço vira octet-stream":
+ * a pasta de um projeto pode ter `.env`, `.git/config`, chave privada, nota
+ * solta — qualquer coisa que o usuário tenha largado ali. Sem lista fechada,
+ * TUDO dentro da pasta do HTML fica legível por esta porta HTTP. O bind é só
+ * `127.0.0.1` e não há CORS liberado, mas não há validação de `Host` — o
+ * vetor de DNS rebinding existe, e essa combinação (pasta de projeto
+ * qualquer + servidor que abre qualquer arquivo dela) é superfície nova que
+ * esta rota não pode criar. Nada entra na lista sem alguém decidir que entra.
  */
 const TIPO_POR_EXTENSAO: Record<string, string> = {
   png: 'image/png',
@@ -278,17 +287,22 @@ const TIPO_POR_EXTENSAO: Record<string, string> = {
   ttf: 'font/ttf',
   otf: 'font/otf',
   json: 'application/json; charset=utf-8',
+  css: 'text/css; charset=utf-8',
+  html: 'text/html; charset=utf-8',
+  htm: 'text/html; charset=utf-8',
 }
 
-function tipoPorExtensao(caminho: string): string {
-  const ext = extname(caminho).slice(1).toLowerCase()
-  return TIPO_POR_EXTENSAO[ext] ?? 'application/octet-stream'
+/** Um arquivo estático encontrado, contido e na allowlist — pronto pra servir. */
+interface ArquivoEstatico {
+  caminho: string
+  tipo: string
 }
 
 /**
  * Resolve a URL pedida contra a pasta do HTML e devolve o caminho REAL de um
- * arquivo ESTÁTICO do projeto (imagem, JS, fonte, o que houver) — ou `null`,
- * e aí o pedido cai no comportamento de sempre (o HTML carimbado).
+ * arquivo ESTÁTICO do projeto (imagem, JS, fonte, `.css` avulso, um segundo
+ * `.html`...) junto do content-type dele — ou `null`, e aí o pedido cai no
+ * comportamento de sempre (o HTML carimbado).
  *
  * Antes disto, QUALQUER arquivo que não fosse uma folha `.css` registrada
  * recebia o HTML carimbado como resposta: o usuário abria o projeto e via a
@@ -301,11 +315,22 @@ function tipoPorExtensao(caminho: string): string {
  * segunda implementação da regra: é ela quem decide qual arquivo do disco vai
  * pra rede, e duas cópias divergindo é a hora em que uma travessia passaria.
  *
- * Nunca serve o próprio HTML por esta rota: ele tem tratamento próprio (o
- * carimbo, com overlay e `__ZK_RULES`) — os bytes crus do arquivo não têm
- * nada disso, e o cliente perderia o zkId/script do editor.
+ * `.css` que não é fonte descoberta (ex.: alcançado só por `@import` de
+ * dentro de outra folha, que `descobrirFontes` não segue) cai aqui como
+ * fallback: sem isto o Chrome recusava aplicá-lo (`octet-stream`/HTML não são
+ * CSS) e a página abria sem aquela folha — o mesmo defeito que a rota de CSS
+ * já tinha corrigido, reaberto por uma fresta. Isto NÃO substitui a rota de
+ * folhas descobertas (`folhaDaUrl`, checada antes desta na função `serve`):
+ * aquela serve do TEXTO QUE O CONTEXTO JÁ TEM, pra casar com a cascata e o
+ * sha da sessão; esta lê direto do disco, só para o que a descoberta não vê.
+ *
+ * Nunca serve o próprio HTML EM EDIÇÃO por esta rota: ele tem tratamento
+ * próprio (o carimbo, com overlay e `__ZK_RULES`) — os bytes crus não têm
+ * nada disso, e o cliente perderia o zkId/script do editor. Um SEGUNDO
+ * `.html` do projeto (`showcase.html` linkado do `index.html` em edição,
+ * por exemplo) não é o arquivo em edição — passa por aqui normalmente, cru.
  */
-function arquivoEstaticoDaUrl(ctx: DocContext, url: string | undefined): string | null {
+function arquivoEstaticoDaUrl(ctx: DocContext, url: string | undefined): ArquivoEstatico | null {
   if (!ctx.arquivoHtml || url === undefined) return null
 
   const semQueryNemFragmento = url.replace(/[?#].*$/, '')
@@ -332,9 +357,12 @@ function arquivoEstaticoDaUrl(ctx: DocContext, url: string | undefined): string 
   const alvo = resolve(pastaHtml, caminhoPedido)
   const resultado = resolverCaminhoContido(pastaHtml, pastaHtmlReal, alvo, new Map())
   if (!resultado.ok) return null
-  if (resultado.caminho === ctx.arquivoHtml) return null // o próprio HTML — rota própria, não esta
+  if (resultado.caminho === ctx.arquivoHtml) return null // o próprio HTML EM EDIÇÃO — rota própria, não esta
 
-  return resultado.caminho
+  const tipo = TIPO_POR_EXTENSAO[extname(resultado.caminho).slice(1).toLowerCase()]
+  if (!tipo) return null // extensão fora da allowlist — nunca servida por aqui
+
+  return { caminho: resultado.caminho, tipo }
 }
 
 /**
@@ -390,14 +418,15 @@ export async function serve(opts: ServeOptions): Promise<PincelServer> {
       return
     }
 
-    // Qualquer outro arquivo do projeto: imagem, JS, fonte. Lido do disco
-    // (não de `ctx`, que só guarda CSS) — a contenção já garantiu que está
-    // dentro da pasta do HTML antes de chegar aqui.
+    // Qualquer outro arquivo do projeto NA ALLOWLIST: imagem, JS, fonte,
+    // `.css` avulso, um segundo `.html`. Lido do disco (não de `ctx`, que só
+    // guarda CSS descoberto) — a contenção e a allowlist já garantiram que
+    // está dentro da pasta do HTML e é servível antes de chegar aqui.
     const estatico = arquivoEstaticoDaUrl(ctx, req.url)
     if (estatico) {
       try {
-        const bytes = readFileSync(estatico)
-        res.writeHead(200, { 'content-type': tipoPorExtensao(estatico), 'cache-control': 'no-store' })
+        const bytes = readFileSync(estatico.caminho)
+        res.writeHead(200, { 'content-type': estatico.tipo, 'cache-control': 'no-store' })
         res.end(bytes)
         return
       } catch {

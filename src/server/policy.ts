@@ -82,6 +82,28 @@ export function folhaParaRegraNova(ctx: DocContext): FonteCss | null {
   return escolhida
 }
 
+/**
+ * O motivo do nível 4 quando `folhaParaRegraNova` devolve `null` — dois casos
+ * bem diferentes, que não podem compartilhar a mesma frase:
+ *
+ * 1) `ctx.fontes` está VAZIO — não existe folha nenhuma (só alcançável hoje
+ *    montando um `DocContext` à mão; `load()`/`index()` recusam esse
+ *    documento antes). Aí sim "sem nenhuma folha editável" é literal.
+ *
+ * 2) `ctx.fontes` tem folha(s), mas TODAS estão dentro de um `<svg>` — o caso
+ *    real (SVG exportado do Figma/Illustrator). Dizer "sem nenhuma folha
+ *    editável" aqui é falso: existe folha editável, ela só não é ELEGÍVEL
+ *    para receber regra NOVA (o CSS de um `<svg>` vale só para aquele
+ *    desenho). Confundir os dois motivos levaria quem lê o aviso a procurar
+ *    um `<style>`/`<link>` que na verdade está bem ali, só que dentro do SVG.
+ */
+function motivoSemFolhaParaRegraNova(ctx: DocContext): string {
+  if (ctx.fontes.length === 0) {
+    return 'documento sem nenhuma folha editável para receber a regra nova'
+  }
+  return 'a única folha editável deste documento está dentro de um <svg> e não pode receber regra nova'
+}
+
 /** Quantos elementos do documento o seletor atinge. Alimenta o diálogo de confirmação. */
 export function countTargets(ctx: DocContext, selector: string): number {
   if (!selector.trim()) return 0
@@ -164,7 +186,7 @@ export function decide(ctx: DocContext, req: PatchRequest, scope: Scope = 'all')
   // nível 4 com o motivo declarado — nunca escrever em algum lugar por
   // conveniência.
   if (!folhaParaRegraNova(ctx)) {
-    return { level: 4, kind: 'inline', reason: 'documento sem nenhuma folha editável para receber a regra nova', targets }
+    return { level: 4, kind: 'inline', reason: motivoSemFolhaParaRegraNova(ctx), targets }
   }
 
   return { level: 3, kind: 'create-rule', media: req.media, targets }
@@ -218,7 +240,7 @@ function criarRegraNaPosicaoPadrao(
   const folha = folhaParaRegraNova(ctx)
   // `decide` já devolve nível 4 quando não há folha nenhuma; chegar aqui sem
   // folha seria um pedido montado à mão contra um contexto vazio.
-  if (!folha) throw new Error('documento sem nenhuma folha editável para receber a regra nova')
+  if (!folha) throw new Error(motivoSemFolhaParaRegraNova(ctx))
 
   if (media === null) {
     ed.addRuleTo(folha.root, selector, { [prop]: value })
