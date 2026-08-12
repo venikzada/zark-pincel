@@ -2,15 +2,27 @@ import { describe, it, expect, afterEach } from 'vitest'
 import { mkdtempSync, rmSync, writeFileSync, readFileSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { load } from '../../src/server/load.js'
+import { load, fonteDaRegra, type DocContext } from '../../src/server/load.js'
 import { Editor } from '../../src/server/apply.js'
-import { writeAllAtomic, ShaConflictError } from '../../src/server/write.js'
+import { writeAllAtomic, ShaConflictError, CssRegressionError } from '../../src/server/write.js'
+import { findRule } from '../../src/server/convention.js'
+import { decide, execute, folhaParaRegraNova, type PatchRequest } from '../../src/server/policy.js'
+import { stamp } from '../../src/server/stamp.js'
 import type { Rule } from 'postcss'
 
 let dir = ''
 afterEach(() => { if (dir) rmSync(dir, { recursive: true, force: true }); dir = '' })
 
-/** Projeto com uma folha externa e um <style>, ambos declarando `.card`. */
+/**
+ * Projeto com DUAS folhas que declaram seletores DIFERENTES: a externa
+ * (`components.css`, ordem 0) declara `.card`, e o `<style>` do HTML (ordem 1)
+ * declara `.titulo`.
+ *
+ * O docstring anterior dizia "ambos declarando `.card`", o que é FALSO — e foi
+ * lendo essa frase que o caso "mesmo seletor nas duas folhas" pareceu coberto
+ * pela suíte. Ele não estava; ver `projetoMesmoSeletor`, logo abaixo, que é a
+ * fixture que de fato o cobre.
+ */
 function projeto(): { html: string; css: string } {
   dir = mkdtempSync(join(tmpdir(), 'multi-'))
   const css = join(dir, 'components.css')
@@ -27,6 +39,29 @@ function projeto(): { html: string; css: string } {
   // Sem isso, comparar `alterados.keys()` com o caminho cru de `mkdtempSync`
   // falharia por uma diferença de symlink, não por um bug de verdade.
   return { html: realpathSync(html), css: realpathSync(css) }
+}
+
+/**
+ * O projeto que a suíte NÃO tinha: o MESMO seletor declarado nas duas folhas
+ * — `tokens.css` (ordem 0) com o valor base e `components.css` (ordem 1)
+ * sobrescrevendo. É o layout normal de um projeto com design system em
+ * arquivo separado, e é sobre ele que vale o critério da spec §5.6 nº 3: a
+ * gravação cai na folha que GOVERNA (a de ordem maior), e a outra não é
+ * tocada.
+ */
+function projetoMesmoSeletor(): { html: string; tokens: string; components: string } {
+  dir = mkdtempSync(join(tmpdir(), 'mesmo-seletor-'))
+  const tokens = join(dir, 'tokens.css')
+  const components = join(dir, 'components.css')
+  const html = join(dir, 'index.html')
+  writeFileSync(tokens, '.card {\n  font-size: 8px;\n}\n', 'utf8')
+  writeFileSync(components, '.card {\n  font-size: 12px;\n}\n', 'utf8')
+  writeFileSync(html, `<html><head>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="components.css">
+</head><body><div class="card">Oi</div></body></html>
+`, 'utf8')
+  return { html: realpathSync(html), tokens: realpathSync(tokens), components: realpathSync(components) }
 }
 
 /** A regra `seletor` dentro da fonte de índice `i`. */
@@ -179,10 +214,13 @@ describe('writeAllAtomic — todos ou nenhum', () => {
     const ctx = load(html)
     const cssAntes = readFileSync(css, 'utf8')
 
+    // Matcher explícito: um `.toThrow()` seco aceita QUALQUER exceção —
+    // inclusive um `TypeError` de refatoração — e passaria dizendo que a
+    // proteção de CSS inválido funciona quando ela nem chegou a rodar.
     expect(() => writeAllAtomic([
       { arquivo: css, conteudo: '.card { padding: 16px; }\n', shaEsperado: ctx.fontes[0]!.sha, ehHtml: false },
       { arquivo: html, conteudo: ctx.html.replace('.titulo {', '.titulo {{{'), shaEsperado: ctx.fontes[1]!.sha, ehHtml: true },
-    ])).toThrow()
+    ])).toThrow(CssRegressionError)
 
     expect(readFileSync(css, 'utf8')).toBe(cssAntes)
   })
@@ -197,5 +235,104 @@ describe('writeAllAtomic — todos ou nenhum', () => {
       { arquivo: css, conteudo: '.card { padding: 16px; }\n', shaEsperado: ctx.fontes[0]!.sha, ehHtml: false },
     ])).not.toThrow()
     expect(readFileSync(css, 'utf8')).toContain('16px')
+  })
+})
+
+/**
+ * O critério da spec §5.6 nº 3 sobre a fixture que faltava: o MESMO seletor
+ * declarado nas DUAS folhas. Até este arquivo ganhar `projetoMesmoSeletor`,
+ * nenhum teste da suíte punha `.card` nas duas pontas — o docstring de
+ * `projeto()` afirmava que sim, e era falso.
+ */
+describe('§5.6 nº 3 — mesmo seletor nas duas folhas: a gravação cai na de ORDEM MAIOR', () => {
+  it('a edição vai para components.css (ordem 1); tokens.css fica byte a byte intacto', () => {
+    const { html, tokens, components } = projetoMesmoSeletor()
+    const tokensAntes = readFileSync(tokens, 'utf8')
+    const ctx = load(html)
+
+    // a regra que GOVERNA é a da folha de ordem maior
+    const regra = findRule(ctx, '.card', null)!
+    expect(fonteDaRegra(ctx, regra)!.arquivo).toBe(components)
+
+    const req: PatchRequest = {
+      kind: 'style', selector: '.card', prop: 'font-size', value: '16px',
+      media: null, targetSelector: '.card', zkId: 0,
+    }
+    const d = decide(ctx, req)
+    expect(d.level).toBe(1)
+
+    const ed = new Editor(ctx)
+    execute(ed, ctx, req, d)
+    const alterados = ed.arquivosAlterados()
+
+    // só um arquivo entra no conjunto: o que governa
+    expect([...alterados.keys()]).toEqual([components])
+
+    writeAllAtomic([...alterados].map(([arquivo, conteudo]) => ({
+      arquivo, conteudo,
+      shaEsperado: ctx.fontes.find(f => f.arquivo === arquivo)!.sha,
+      ehHtml: false,
+    })))
+
+    expect(readFileSync(components, 'utf8')).toContain('font-size: 16px')
+    expect(readFileSync(tokens, 'utf8')).toBe(tokensAntes)   // byte a byte
+  })
+
+  it('as DUAS entradas chegam carimbadas ao cliente, cada uma com a sua folha', () => {
+    const { html } = projetoMesmoSeletor()
+    const ctx = load(html)
+
+    const s = stamp(ctx, '/* noop */')
+    expect(s.rules.map(r => `${r.selector}|fonte=${r.fonte}|${r.values?.['font-size']}`))
+      .toEqual(['.card|fonte=0|8px', '.card|fonte=1|12px'])
+  })
+})
+
+/**
+ * `ordem` era indistinguível do ÍNDICE do array em toda a suíte: a descoberta
+ * empurra as fontes na ordem do documento e carimba `ordem: fontes.length`, de
+ * modo que `fontes[i].ordem === i` sempre. Apagar os `sort` por `ordem` de
+ * convention.ts, stamp.ts e policy.ts deixava a suíte inteira verde.
+ *
+ * Não há entrada pública que produza um array fora de ordem — `load()` sempre
+ * devolve ordenado. O que existe é o CONTRATO: `ordem` é a posição na cascata,
+ * e a posição no array não promete nada (é por isso que aquelas três funções
+ * ordenam antes de decidir). Este teste exercita as duas permutações do MESMO
+ * contexto real: com o array na ordem natural e com ele invertido, a resposta
+ * tem que ser a mesma — a que `ordem` manda.
+ */
+describe('`ordem` decide a cascata — não a posição no array de fontes', () => {
+  const permutacoes = (ctx: DocContext): Array<[string, DocContext]> => [
+    ['array na ordem natural', ctx],
+    ['array invertido', { ...ctx, fontes: [...ctx.fontes].reverse() }],
+  ]
+
+  it('findRule devolve a regra da folha de ordem MAIOR nas duas permutações', () => {
+    const { html, components } = projetoMesmoSeletor()
+    const ctx = load(html)
+
+    for (const [rotulo, c] of permutacoes(ctx)) {
+      const regra = findRule(c, '.card', null)!
+      expect(fonteDaRegra(c, regra)!.arquivo, rotulo).toBe(components)
+      expect(regra.nodes.map(n => n.toString()).join(''), rotulo).toContain('12px')
+    }
+  })
+
+  it('stamp emite as regras em ordem CRESCENTE de `ordem` nas duas permutações', () => {
+    const { html } = projetoMesmoSeletor()
+    const ctx = load(html)
+
+    for (const [rotulo, c] of permutacoes(ctx)) {
+      expect(stamp(c, '/* noop */').rules.map(r => r.fonte), rotulo).toEqual([0, 1])
+    }
+  })
+
+  it('a folha que recebe regra nova é a de ordem MAIOR nas duas permutações', () => {
+    const { html, components } = projetoMesmoSeletor()
+    const ctx = load(html)
+
+    for (const [rotulo, c] of permutacoes(ctx)) {
+      expect(folhaParaRegraNova(c)!.arquivo, rotulo).toBe(components)
+    }
   })
 })
