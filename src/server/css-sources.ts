@@ -44,6 +44,39 @@ export function estaDentroDeSvg(no: NoComPai): boolean {
   return false
 }
 
+/**
+ * Esta folha vale PARA A TELA? Responde sobre o atributo `media` de um
+ * `<link>`/`<style>` — o que o navegador usa para decidir se aplica aquela
+ * folha ao renderizar a página.
+ *
+ * Sem esta pergunta, o `<link href="print.css" media="print">` — que costuma
+ * ser o ÚLTIMO do `<head>` — vencia tudo: ele virava a folha de maior `ordem`,
+ * ou seja, a que `findRule` aponta como governante e a que recebe toda regra
+ * nova de nível 3. O painel mostrava a cor do CSS de impressão como se fosse a
+ * da tela, o usuário editava, a ferramenta respondia `ok`, e a tela não
+ * mudava — o mesmo `ok` que não se vê que o caso do `<svg><style>` já tinha
+ * produzido, só que numa forma muito mais comum.
+ *
+ * A regra: sem atributo `media` é para a tela. Com atributo, a folha é para a
+ * tela quando ALGUM item da lista separada por vírgula é vazio, `all` ou
+ * `screen`. `media="screen, print"` continua sendo folha de tela (o navegador
+ * a aplica na tela); `media="print"` não é. Um `media` dimensional
+ * (`media="(max-width: 600px)"`, `media="screen and (max-width: 600px)"`)
+ * TAMBÉM fica de fora: a folha vale para a tela só DENTRO daquela condição, e
+ * carimbar as regras dela como base (`media: null`) diria ao cliente que elas
+ * governam em qualquer largura — a mesma mentira, pelo outro lado. Enquanto o
+ * carimbo não souber compor "media do <link>" com "@media de dentro da
+ * folha", o honesto é não editá-la.
+ */
+export function ehParaTela(media: string | undefined): boolean {
+  if (media === undefined) return true
+  return media
+    .toLowerCase()
+    .split(',')
+    .map(parte => parte.trim())
+    .some(parte => parte === '' || parte === 'all' || parte === 'screen')
+}
+
 export interface FonteDescoberta {
   tipo: 'inline' | 'arquivo'
   /**
@@ -93,13 +126,37 @@ export interface FolhaIgnorada {
    * está dentro da pasta, mas não abriu (permissão, sumiu na corrida) ou não
    * é CSS válido (truncado, binário, `.less`). Não nasce aqui — a descoberta
    * não lê conteúdo.
+   *
+   * `nao-e-para-tela` é a folha cujo `media` não vale para a tela (ver
+   * `ehParaTela`) — `<link media="print">` é o caso comum.
    */
-  motivo: 'remota' | 'fora-da-pasta' | 'inexistente' | 'ilegivel' | 'auto-referencia'
+  motivo: 'remota' | 'fora-da-pasta' | 'inexistente' | 'ilegivel' | 'auto-referencia' | 'nao-e-para-tela'
+}
+
+/**
+ * Uma folha que o editor NÃO carregou (ignorada por qualquer motivo) mas cujo
+ * CAMINHO ele conhece — e cuja existência no disco ele precisa vigiar.
+ *
+ * Por que vigiar o que não foi carregado: a folha ignorada não tem sha (não
+ * há conteúdo lido), então a trava de gravação não a cobria. Só que o caso de
+ * uso declarado desta ferramenta é um agente de IA reescrevendo a pasta em
+ * paralelo — e uma folha que estava AUSENTE no carregamento e passa a existir
+ * antes da gravação é servida ao navegador pela rota estática e MUDA o estilo
+ * na tela, enquanto `findRule`/`stamp` continuam cegos a ela. A decisão "esta
+ * é a regra que governa" passaria a ser tomada sobre uma cascata que já não
+ * está na tela. Ver `conferirArquivosNoDisco`, em serve.ts.
+ */
+export interface FolhaVigiada {
+  /** Caminho ABSOLUTO (real quando o arquivo existia; lexicamente resolvido quando não). */
+  arquivo: string
+  /** O arquivo existia no disco no momento do carregamento? */
+  existe: boolean
 }
 
 export interface Descoberta {
   fontes: FonteDescoberta[]
   ignoradas: FolhaIgnorada[]
+  vigiadas: FolhaVigiada[]
 }
 
 /** Esquema explícito (http:, https:, data:, file:...) ou protocol-relative (//). */
@@ -290,6 +347,7 @@ export function descobrirFontes(doc: unknown, _html: string, arquivoHtml: string
 
   const fontes: FonteDescoberta[] = []
   const ignoradas: FolhaIgnorada[] = []
+  const vigiadas: FolhaVigiada[] = []
   // Dedupe por arquivo REAL: `a.css`, `./a.css` e `sub/../a.css` são o mesmo
   // arquivo com `href` de superfície diferente. Sem isso, duas fontes do
   // MESMO arquivo nascem com o mesmo conteúdo mas identidades distintas —
@@ -305,6 +363,14 @@ export function descobrirFontes(doc: unknown, _html: string, arquivoHtml: string
     if (no.name === 'style') {
       const loc = no.sourceCodeLocation
       if (!loc?.endTag) continue // sem endTag: sem conteúdo delimitado no arquivo
+
+      // `<style media="print">` é tão folha-de-impressão quanto o `<link>`
+      // equivalente — mesma pergunta, mesma resposta (ver `ehParaTela`).
+      const mediaDoStyle = no.attribs?.media
+      if (!ehParaTela(mediaDoStyle)) {
+        ignoradas.push({ href: `<style media="${mediaDoStyle ?? ''}">`, motivo: 'nao-e-para-tela' })
+        continue
+      }
 
       fontes.push({
         tipo: 'inline',
@@ -347,6 +413,13 @@ export function descobrirFontes(doc: unknown, _html: string, arquivoHtml: string
     const resultado = resolverCaminhoContido(pastaHtml, pastaHtmlReal, alvo, cacheDiretorios)
     if (!resultado.ok) {
       ignoradas.push({ href, motivo: resultado.motivo })
+      // Só o que aponta pra DENTRO da pasta entra na vigilância: uma folha
+      // 'fora-da-pasta' nunca vira fonte editável nem é servida ao navegador,
+      // então mudança de existência nela não muda a cascata da tela. O estado
+      // vem de `existsSync`, não do motivo: `inexistente` também é a resposta
+      // pra um DIRETÓRIO (que existe e não é arquivo servível), e deduzir
+      // "não existe" dali faria toda gravação conflitar por nada.
+      if (resultado.motivo === 'inexistente') vigiadas.push({ arquivo: alvo, existe: existsSync(alvo) })
       continue
     }
     const alvoReal = resultado.caminho
@@ -361,6 +434,18 @@ export function descobrirFontes(doc: unknown, _html: string, arquivoHtml: string
     // apontando, de fato, pro mesmo arquivo que `arquivoHtmlReal`.
     if (alvoReal === arquivoHtmlReal) {
       ignoradas.push({ href, motivo: 'auto-referencia' })
+      continue
+    }
+
+    // Folha que não vale para a TELA (`media="print"` e afins) sai da edição
+    // por completo — ver `ehParaTela`. Fica ANTES do dedupe de propósito: uma
+    // folha de impressão não pode "gastar" a vaga de um `<link>` seguinte que
+    // aponte pro mesmo arquivo e valha para a tela. Continua sendo servida ao
+    // navegador (pela rota de arquivo estático, lida do disco), então a página
+    // imprime igual — ela só não é editável nem entra na cascata do editor.
+    if (!ehParaTela(no.attribs?.media)) {
+      ignoradas.push({ href, motivo: 'nao-e-para-tela' })
+      vigiadas.push({ arquivo: alvoReal, existe: true })
       continue
     }
 
@@ -379,5 +464,5 @@ export function descobrirFontes(doc: unknown, _html: string, arquivoHtml: string
     })
   }
 
-  return { fontes, ignoradas }
+  return { fontes, ignoradas, vigiadas }
 }

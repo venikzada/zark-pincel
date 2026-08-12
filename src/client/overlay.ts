@@ -178,6 +178,14 @@ interface RegraEscrita {
   selector: string
   media: string | null
   value: string
+  /**
+   * A `ordem` da folha em que o servidor gravou. Faz parte da IDENTIDADE da
+   * regra: com duas folhas declarando o mesmo seletor, seletor+media aponta
+   * pra duas entradas de `__ZK_RULES` e só uma governa — ver
+   * `applyWrittenValue`, em cascade.ts. Opcional porque o campo pode não vir
+   * (decisão que não escreveu CSS).
+   */
+  fonte?: number
 }
 
 /** Respostas possíveis do servidor, na forma do protocolo descrito em serve.ts. */
@@ -204,6 +212,7 @@ function ehRegraEscrita(v: unknown): v is RegraEscrita {
   return typeof r.selector === 'string'
     && (r.media === null || typeof r.media === 'string')
     && typeof r.value === 'string'
+    && (r.fonte === undefined || typeof r.fonte === 'number')
 }
 
 function ehRespostaServidor(v: unknown): v is ServerMsg {
@@ -272,6 +281,16 @@ const MOTIVOS_QUE_NAO_SAO_SUAS = ['remota', 'fora-da-pasta']
  */
 const MOTIVOS_SUAS_MAS_ILEGIVEIS = ['inexistente', 'ilegivel', 'auto-referencia']
 
+/**
+ * A folha é do usuário, está lá, é legível — e mesmo assim não vale PARA A
+ * TELA: `<link href="print.css" media="print">` e afins. Frase própria porque
+ * as outras duas mentiriam aqui: o arquivo não é remoto nem ilegível, e
+ * mandar o dono procurar problema nele seria mandá-lo procurar o que não
+ * existe. O que ele precisa saber é que aquilo não muda o que ele está vendo,
+ * então o editor não mexe naquilo.
+ */
+const MOTIVOS_QUE_NAO_SAO_PRA_TELA = ['nao-e-para-tela']
+
 /** Soma as contagens dos motivos pedidos — motivo ausente conta zero. */
 function somarMotivos(contagem: Record<string, number>, motivos: string[]): number {
   return motivos.reduce((soma, m) => soma + (contagem[m] ?? 0), 0)
@@ -319,6 +338,18 @@ export function frasesDeFolhasIgnoradas(
       texto: ilegiveis === 1
         ? `1 folha de estilo sua não deu pra ler${lista} — confira se o arquivo existe e está legível`
         : `${ilegiveis} folhas de estilo suas não deram pra ler${lista} — confira se os arquivos existem e estão legíveis`,
+    })
+  }
+
+  const naoSaoPraTela = somarMotivos(contagem, MOTIVOS_QUE_NAO_SAO_PRA_TELA)
+  if (naoSaoPraTela > 0) {
+    const nomes = nomesDosMotivos(arquivos, MOTIVOS_QUE_NAO_SAO_PRA_TELA)
+    const lista = nomes.length > 0 ? `: ${nomes.join(', ')}` : ''
+    frases.push({
+      id: 'zk-folhas-fora-da-tela',
+      texto: naoSaoPraTela === 1
+        ? `1 folha de estilo sua não vale pra tela (media de impressão ou condicional)${lista} — editar ali não mudaria o que você está vendo`
+        : `${naoSaoPraTela} folhas de estilo suas não valem pra tela (media de impressão ou condicional)${lista} — editar ali não mudaria o que você está vendo`,
     })
   }
 
@@ -1239,7 +1270,13 @@ export function montarOverlay(root: ShadowRoot, enviar: (m: unknown) => void): O
           // pra ela é o que faz o passo seguinte editar só este elemento,
           // em vez de voltar a mexer na regra base.
           if (msg.rule) {
-            applyWrittenValue(rules, { selector: msg.rule.selector, media: msg.rule.media, prop, value: msg.rule.value })
+            applyWrittenValue(rules, {
+              selector: msg.rule.selector, media: msg.rule.media, prop, value: msg.rule.value,
+              // A folha em que a escrita CAIU — sem ela, a entrada atualizada
+              // podia ser a de outra folha com o mesmo seletor (ver
+              // `applyWrittenValue`).
+              fonte: msg.rule.fonte,
+            })
             govAtual = {
               selector: msg.rule.selector,
               media: msg.rule.media,

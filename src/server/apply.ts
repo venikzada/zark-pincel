@@ -1,3 +1,4 @@
+import { basename } from 'node:path'
 import MagicString from 'magic-string'
 import type { Container, Declaration, Rule } from 'postcss'
 import { abs, fonteDaRegra, type DocContext, type FonteCss } from './load.js'
@@ -17,6 +18,16 @@ function fonteDoContainer(ctx: DocContext, container: Container): FonteCss {
   const fonte = ctx.fontes.find(f => f.root === raiz)
   if (!fonte) throw new Error('container não pertence a nenhuma folha carregada por este contexto')
   return fonte
+}
+
+/**
+ * Como esta folha é chamada numa mensagem para o usuário. O nome do arquivo é
+ * o que ele reconhece — "M1" e "container" não são palavras dele. Fonte
+ * inline montada sem arquivo em disco (`index()`) não tem nome nenhum: aí a
+ * frase diz o que ela é.
+ */
+function nomeDaFonte(fonte: FonteCss): string {
+  return fonte.arquivo ? basename(fonte.arquivo) : 'o <style> do HTML'
 }
 
 /** Mesma ideia de `fonteDoContainer`, mas a partir de `fonteDaRegra` (a função exportada por `load.ts`). */
@@ -137,7 +148,13 @@ export class Editor {
     const fonte = fonteDoContainer(this.ctx, container)
     const ms = this.msFor(fonte)
     const nodes = container.nodes
-    if (!nodes || nodes.length === 0) throw new Error('container vazio não é suportado no M1')
+    // A política (`escolherFolhaParaRegraNova`) já degrada para outra folha
+    // antes de chegar aqui — este `throw` é a rede de quem chama o Editor
+    // direto. A mensagem nomeia o ARQUIVO e não cita "M1", que não significa
+    // nada para quem está editando a própria página.
+    if (!nodes || nodes.length === 0) {
+      throw new Error(`não há nenhum nó em ${nomeDaFonte(fonte)} para ancorar a regra nova`)
+    }
 
     // Quando o container é a RAIZ da folha, a regra nova não pode ser
     // ancorada no último filho às cegas: num arquivo desktop-first o último
@@ -161,7 +178,7 @@ export class Editor {
         // vencer o responsivo por ordem de origem. Recusar com uma mensagem
         // clara é a mesma disciplina do container vazio, alguns nós acima.
         throw new Error(
-          'não há regra base no arquivo para ancorar a regra nova; ' +
+          `não há regra base em ${nomeDaFonte(fonte)} para ancorar a regra nova; ` +
           'gravar depois dos blocos @media faria a regra vencer o responsivo',
         )
       }
@@ -263,7 +280,7 @@ export class Editor {
     // bloco vai nascer.
     const mesmoTipo = info.bps.filter(b => b.kind === kind && b.fonte === fonte)
     if (mesmoTipo.length === 0) {
-      throw new Error(`arquivo não tem nenhum @media com ${kind}-width nesta fonte para servir de âncora`)
+      throw new Error(`${nomeDaFonte(fonte)} não tem nenhum @media com ${kind}-width nesta fonte para servir de âncora`)
     }
 
     const desktopFirst = info.convention !== 'mobile-first'

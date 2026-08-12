@@ -120,6 +120,33 @@ describe('frasesDeFolhasIgnoradas — a função pura por trás da faixa', () =>
     expect(frases[0]?.texto).toContain('a.css, b.css, index.html')
   })
 
+  // A folha de impressão é do usuário, existe e é legível — só não vale pra
+  // tela. As duas frases acima mentiriam sobre ela: não é remota nem
+  // ilegível, e mandar o dono procurar defeito no arquivo seria mandá-lo
+  // procurar o que não existe.
+  it('folha que não vale pra tela (media=print) ganha frase PRÓPRIA, com o nome do arquivo', () => {
+    const frases = frasesDeFolhasIgnoradas(
+      { 'nao-e-para-tela': 1 },
+      { 'nao-e-para-tela': ['print.css'] },
+    )
+
+    expect(frases).toHaveLength(1)
+    expect(frases[0]?.id).toBe('zk-folhas-fora-da-tela')
+    expect(frases[0]?.texto).toContain('não vale pra tela')
+    expect(frases[0]?.texto).toContain('print.css')
+    expect(frases[0]?.texto).not.toContain('não deu pra ler')
+    expect(frases[0]?.texto).not.toContain('não é sua')
+  })
+
+  it('as três causas convivem: cada uma na sua frase, nenhuma somada com a outra', () => {
+    const frases = frasesDeFolhasIgnoradas(
+      { remota: 1, ilegivel: 1, 'nao-e-para-tela': 1 },
+      { ilegivel: ['b.css'], 'nao-e-para-tela': ['print.css'] },
+    )
+
+    expect(frases.map(f => f.id)).toEqual(['zk-folhas-invisiveis', 'zk-folhas-ilegiveis', 'zk-folhas-fora-da-tela'])
+  })
+
   it('sem nome de arquivo, a frase sai sem a lista em vez de inventar um arquivo', () => {
     const frases = frasesDeFolhasIgnoradas({ inexistente: 1 }, {})
 

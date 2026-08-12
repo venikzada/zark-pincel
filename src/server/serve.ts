@@ -1,12 +1,12 @@
-import { createServer, type Server } from 'node:http'
-import { readFileSync, realpathSync } from 'node:fs'
+import { createServer, type IncomingMessage, type Server } from 'node:http'
+import { existsSync, readFileSync, realpathSync } from 'node:fs'
 import { dirname, basename, relative, isAbsolute, resolve, extname, sep } from 'node:path'
 import { WebSocketServer } from 'ws'
 import { load, arquivoDoDocumento, type DocContext, type FonteCss } from './load.js'
 import { resolverCaminhoContido } from './css-sources.js'
 import { stamp } from './stamp.js'
 import { Editor } from './apply.js'
-import { decide, execute, type PatchRequest } from './policy.js'
+import { decide, execute, fonteDaEscrita, type PatchRequest } from './policy.js'
 import { writeAllAtomic, ShaConflictError, sha256, type ArquivoParaGravar } from './write.js'
 import { commitEdit, isRepo, headSha, diffSince } from './git.js'
 import type { ArquivoDoPasso } from './undo.js'
@@ -202,6 +202,24 @@ function conferirArquivosNoDisco(ctx: DocContext): void {
       throw new ShaConflictError(`o arquivo ${basename(arquivo)} mudou no disco desde que foi carregado`)
     }
   }
+
+  // E as folhas IGNORADAS, que não têm sha porque não têm conteúdo lido: a
+  // conferência delas é pela EXISTÊNCIA. Uma folha que estava ausente no
+  // carregamento e apareceu antes da gravação passa a ser servida ao
+  // navegador pela rota estática e MUDA o estilo na tela, enquanto
+  // `findRule`/`stamp` seguem cegos a ela — a decisão "esta é a regra que
+  // governa" teria sido tomada sobre uma cascata que já não está na tela. O
+  // caso de uso declarado da ferramenta (um agente de IA reescrevendo a
+  // pasta) é exatamente o que produz isso.
+  for (const vigiada of ctx.vigiadas) {
+    if (existsSync(vigiada.arquivo) === vigiada.existe) continue
+    const nome = basename(vigiada.arquivo)
+    throw new ShaConflictError(
+      vigiada.existe
+        ? `a folha ${nome} sumiu do disco desde que o documento foi carregado`
+        : `a folha ${nome} apareceu no disco depois que o documento foi carregado`,
+    )
+  }
 }
 
 /**
@@ -266,10 +284,20 @@ function folhaDaUrl(ctx: DocContext, url: string | undefined): FonteCss | null {
  * a pasta de um projeto pode ter `.env`, `.git/config`, chave privada, nota
  * solta — qualquer coisa que o usuário tenha largado ali. Sem lista fechada,
  * TUDO dentro da pasta do HTML fica legível por esta porta HTTP. O bind é só
- * `127.0.0.1` e não há CORS liberado, mas não há validação de `Host` — o
- * vetor de DNS rebinding existe, e essa combinação (pasta de projeto
- * qualquer + servidor que abre qualquer arquivo dela) é superfície nova que
- * esta rota não pode criar. Nada entra na lista sem alguém decidir que entra.
+ * `127.0.0.1`, não há CORS liberado, e desde a correção do review o `Host`
+ * do HTTP e o `Origin` do WebSocket são validados (ver `ehHostLocal` e
+ * `ehOrigemDoEditor`) — o que fecha o DNS rebinding que esta nota citava como
+ * aberto. Nada entra na lista sem alguém decidir que entra.
+ *
+ * `json` SAIU da lista: `.json` não é renderizado por nada nesta página
+ * (folha, imagem, fonte e script são), então servi-lo não fazia o projeto do
+ * usuário abrir melhor — era vazamento puro. Uma sonda pediu
+ * `service-account.json` da pasta e recebeu a credencial.
+ *
+ * `html`/`htm` FICAM: tirá-los faria o `showcase.html` do projeto real do
+ * usuário ser BAIXADO pelo navegador em vez de navegado — regressão pior que
+ * o risco que a remoção evitaria, já que o `Origin`/`Host` agora barram quem
+ * tentaria usar essa origem de fora.
  */
 const TIPO_POR_EXTENSAO: Record<string, string> = {
   png: 'image/png',
@@ -286,10 +314,72 @@ const TIPO_POR_EXTENSAO: Record<string, string> = {
   woff2: 'font/woff2',
   ttf: 'font/ttf',
   otf: 'font/otf',
-  json: 'application/json; charset=utf-8',
   css: 'text/css; charset=utf-8',
   html: 'text/html; charset=utf-8',
   htm: 'text/html; charset=utf-8',
+}
+
+/**
+ * Nomes de máquina que SÃO esta máquina. É a lista fechada contra a qual o
+ * `Host` do HTTP e o `Origin` do WebSocket são conferidos.
+ *
+ * Por que isso importa: o servidor escuta em `127.0.0.1`, mas "escutar só no
+ * loopback" NÃO impede que uma página de qualquer site alcance esta porta. No
+ * DNS rebinding o atacante publica `evil.com` apontando para `127.0.0.1`; o
+ * navegador da vítima abre `http://evil.com:PORTA`, o pedido chega aqui, e
+ * daí em diante o script dele roda com a origem `http://evil.com:PORTA` — que
+ * o navegador trata como a MESMA origem desta porta. De lá dava para ler
+ * `/__zk/state` (o sha vivo) e abrir o WebSocket, que não conferia nada: com
+ * o sha na mão, mensagens `patch` reais reescrevem os arquivos do usuário.
+ *
+ * O que barra o ataque é o nome: o navegador manda no `Host`/`Origin` o nome
+ * que a vítima digitou (`evil.com`), nunca o IP para o qual ele resolveu. Um
+ * nome que não está nesta lista é recusado.
+ *
+ * A PORTA não entra na conferência de `Host` de propósito: ela não distingue
+ * atacante de dono (o atacante precisa usar esta mesma porta para chegar
+ * aqui), e exigi-la recusaria um `Host: 127.0.0.1` legítimo de cliente que
+ * omite a porta. Para o `Origin` do WebSocket a porta ENTRA — ali ela separa
+ * esta página de outro servidor local qualquer que a vítima tenha aberto.
+ */
+const NOMES_DESTA_MAQUINA = new Set(['127.0.0.1', 'localhost', '::1', '[::1]'])
+
+/**
+ * O `Host` do pedido nomeia esta máquina? Sem cabeçalho `Host` (HTTP/1.0) a
+ * resposta é `false`: todo navegador manda um, e recusar é mais barato que
+ * adivinhar.
+ */
+function ehHostLocal(host: string | undefined): boolean {
+  if (!host) return false
+  // `[::1]:8080` → `[::1]`; `127.0.0.1:8080` → `127.0.0.1`.
+  const semPorta = host.startsWith('[')
+    ? host.slice(0, host.indexOf(']') + 1)
+    : (host.split(':')[0] ?? '')
+  return NOMES_DESTA_MAQUINA.has(semPorta.toLowerCase())
+}
+
+/**
+ * O `Origin` do WebSocket é a página que ESTE servidor serviu? Aqui a porta
+ * entra na conta: `http://localhost:3000` (outro servidor de desenvolvimento
+ * aberto na mesma máquina) é uma origem diferente desta, e não tem por que
+ * mandar `patch` nos arquivos do usuário.
+ *
+ * `Origin` AUSENTE é aceito: cliente que não é navegador (o `ws` do Node, um
+ * `curl`) não manda o cabeçalho, e o ataque que esta guarda existe pra fechar
+ * é o do navegador — que SEMPRE manda `Origin` no handshake de WebSocket.
+ * Quem já roda um processo local arbitrário não precisa desta porta pra
+ * reescrever os arquivos do usuário: ele os abre direto.
+ */
+function ehOrigemDoEditor(origin: string | undefined, porta: number): boolean {
+  if (origin === undefined || origin === '') return true
+  let url: URL
+  try {
+    url = new URL(origin)
+  } catch {
+    return false                                  // `Origin: null` (sandbox) e lixo caem aqui
+  }
+  if (!NOMES_DESTA_MAQUINA.has(url.hostname.toLowerCase())) return false
+  return url.port === String(porta)
 }
 
 /** Um arquivo estático encontrado, contido e na allowlist — pronto pra servir. */
@@ -392,6 +482,16 @@ export async function serve(opts: ServeOptions): Promise<PincelServer> {
   const pilha = new PilhaDeDesfazer()
 
   const http: Server = createServer((req, res) => {
+    // Primeira coisa, antes de qualquer rota: o pedido veio para o NOME desta
+    // máquina? (ver `ehHostLocal`). Um `Host` de outro nome é um navegador
+    // apontado pra cá por DNS rebinding — e a resposta dele não pode ser nem
+    // o HTML carimbado, que já entrega `__ZK_RULES` e o caminho do arquivo.
+    if (!ehHostLocal(req.headers.host)) {
+      res.writeHead(403, { 'content-type': 'text/plain; charset=utf-8' })
+      res.end('recusado: o ZARK Pincel só atende pedidos endereçados a 127.0.0.1 (ou localhost) desta máquina\n')
+      return
+    }
+
     if (req.url === '/__zk/state') {
       res.writeHead(200, { 'content-type': 'application/json' })
       res.end(JSON.stringify({ sha: ctx.sha, file: arquivoEditado }))
@@ -447,7 +547,22 @@ export async function serve(opts: ServeOptions): Promise<PincelServer> {
     })
   })
 
-  const wss = new WebSocketServer({ server: http })
+  // O handshake do WebSocket é um upgrade — ele NÃO passa pelo handler de
+  // `createServer` acima, então a conferência precisa acontecer aqui também.
+  // As duas juntas fecham a porta: `Host` recusa o pedido HTTP endereçado a
+  // outro nome, `Origin` recusa a conexão aberta por uma página que não é a
+  // que este servidor entregou. Sem elas, qualquer página capaz de rodar
+  // script nesta origem (um `.html`/`.svg`/`.js` da própria pasta do usuário,
+  // servidos pela rota estática) podia abrir este WebSocket e mandar `patch`
+  // de verdade nos arquivos dele.
+  const wss = new WebSocketServer({
+    server: http,
+    // Tipo escrito à mão porque `verifyClient` do `ws` chega sem inferência
+    // aqui — `any` implícito é proibido nesta base, e o cabeçalho `Origin`
+    // vem da rede: é fronteira, não detalhe.
+    verifyClient: ({ origin, req }: { origin: string; secure: boolean; req: IncomingMessage }) =>
+      ehHostLocal(req.headers.host) && ehOrigemDoEditor(origin, port),
+  })
 
   wss.on('connection', ws => {
     ws.on('message', raw => {
@@ -708,10 +823,21 @@ export async function serve(opts: ServeOptions): Promise<PincelServer> {
         // No "só este" (nível 5), a regra afetada é a classe MODIFICADORA
         // nova (`.${d.className}`), não o seletor original — é nela que o
         // cliente precisa passar a resolver nos passos seguintes.
-        let rule: { selector: string; media: string | null; value: string } | undefined
+        //
+        // `fonte` (a `ordem` da folha em que a escrita caiu) vai junto porque
+        // o par seletor+media NÃO identifica a entrada de `__ZK_RULES`: com
+        // `tokens.css` e `components.css` declarando o mesmo `.card`, existem
+        // DUAS entradas com esse par, e o cliente atualizava a primeira — a
+        // que o navegador ignora. O segundo A+ então recalculava a partir do
+        // valor obsoleto (12px) contra o computado real (16px) e gravava
+        // 15px: o usuário pediu para aumentar e o arquivo diminuiu.
+        //
+        // Calculado AQUI, antes do `load` que recarrega `ctx` lá embaixo: as
+        // `Rule` de `d` pertencem ao contexto que produziu a decisão.
+        let rule: { selector: string; media: string | null; value: string; fonte?: number } | undefined
         if (msg.req.kind === 'style') {
           const selector = d.kind === 'only-this' ? `.${d.className}` : msg.req.selector
-          rule = { selector, media: msg.req.media, value: msg.req.value }
+          rule = { selector, media: msg.req.media, value: msg.req.value, fonte: fonteDaEscrita(ctx, msg.req, d) }
         }
 
         let avisoGit: string | undefined

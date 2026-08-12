@@ -1,7 +1,8 @@
+import { basename } from 'node:path'
 import * as CSSselect from 'css-select'
 import type { Declaration, Rule } from 'postcss'
-import type { DocContext, FonteCss } from './load.js'
-import { findMedia, findRule, parseMediaQuery } from './convention.js'
+import { fonteDaRegra, type DocContext, type FonteCss } from './load.js'
+import { findMedia, findRule, isEditableRule, mediaOf, parseMediaQuery } from './convention.js'
 import type { Editor } from './apply.js'
 import { setText } from './text.js'
 import { modifierClassNameFor } from './modifier-class.js'
@@ -74,12 +75,154 @@ export type Scope = 'all' | 'only-this'
  * desenho); só não RECEBE regra nova.
  */
 export function folhaParaRegraNova(ctx: DocContext): FonteCss | null {
-  let escolhida: FonteCss | null = null
-  for (const f of ctx.fontes) {
-    if (f.dentroDeSvg) continue
-    if (!escolhida || f.ordem > escolhida.ordem) escolhida = f
+  return candidatasParaRegraNova(ctx)[0] ?? null
+}
+
+/**
+ * As folhas elegíveis para receber regra nova, da MAIS forte para a mais
+ * fraca (ordem decrescente) — a lista que o degradê do nível 3 percorre.
+ * Folha de dentro de `<svg>` fica de fora (ver acima); folha que não vale
+ * para a tela (`media="print"`) nem chega aqui — ela não vira `FonteCss`
+ * (ver `ehParaTela`, em css-sources.ts).
+ */
+function candidatasParaRegraNova(ctx: DocContext): FonteCss[] {
+  return ctx.fontes.filter(f => !f.dentroDeSvg).sort((a, b) => b.ordem - a.ordem)
+}
+
+/** Como a folha é chamada numa mensagem para o usuário — o nome do arquivo dela. */
+function nomeDaFolha(folha: FonteCss): string {
+  return folha.tipo === 'inline' ? 'o <style> do HTML' : basename(folha.arquivo)
+}
+
+/**
+ * A primeira folha de ordem MAIOR que `ordemMinima` que declara `selector`
+ * fora de qualquer `@media` — ou `null`. É a folha que venceria uma regra
+ * criada dentro de um `@media` numa folha anterior.
+ */
+function folhaComRegraBase(ctx: DocContext, selector: string, ordemMinima: number): FonteCss | null {
+  for (const f of [...ctx.fontes].sort((a, b) => a.ordem - b.ordem)) {
+    if (f.ordem <= ordemMinima) continue
+    let tem = false
+    f.root.walkRules(r => {
+      if (isEditableRule(r) && r.selector === selector && mediaOf(r) === null) tem = true
+    })
+    if (tem) return f
   }
-  return escolhida
+  return null
+}
+
+/** Esta folha tem @media dimensional do tipo pedido para servir de âncora a um bloco novo? */
+function temMediaDoTipo(folha: FonteCss, kind: 'min' | 'max'): boolean {
+  let tem = false
+  folha.root.walkAtRules('media', at => {
+    const parsed = parseMediaQuery(at.params)
+    if (parsed && parsed.kind === kind) tem = true
+  })
+  return tem
+}
+
+/**
+ * Por que esta folha NÃO pode receber a regra nova — ou `null` quando pode.
+ *
+ * Espelha, como pergunta pura, a geometria que `Editor.addRuleTo`/
+ * `Editor.ensureMedia` exigem para ancorar a escrita. Existe porque `decide`
+ * precisa saber a resposta ANTES de gravar: até esta correção, `decide`
+ * devolvia nível 3 olhando só "existe folha?", e `execute` estourava depois —
+ * o usuário via um erro em vez da regra. Os dois casos que estouravam são
+ * layout absolutamente normal: `tokens.css` + `components.css` +
+ * `responsive.css` (a última só com `@media`), e um `custom.css` vazio, que é
+ * justamente onde o usuário mais espera que a regra nova caia.
+ */
+function porQueNaoRecebeRegraNova(
+  ctx: DocContext,
+  folha: FonteCss,
+  selector: string,
+  media: string | null,
+): string | null {
+  const nome = nomeDaFolha(folha)
+
+  // Degradar para uma folha ANTERIOR só é honesto enquanto a regra criada ali
+  // continuar governando. Uma regra dentro de `@media` NÃO ganha
+  // especificidade: se uma folha POSTERIOR declara o mesmo seletor na raiz
+  // (regra base), é ela que vence — mesma especificidade, ordem de origem
+  // decide — e a regra que acabamos de criar não muda nada na tela. Seria o
+  // `ok` invisível de novo, agora produzido pelo próprio degradê.
+  //
+  // O caminho inverso (criar regra BASE numa folha anterior enquanto uma
+  // posterior tem o seletor dentro de um `@media`) é o empilhamento normal do
+  // responsivo: a base governa fora da condição, o `@media` dentro dela.
+  if (media !== null) {
+    const posterior = folhaComRegraBase(ctx, selector, folha.ordem)
+    if (posterior) {
+      return `${nome} perderia para o ${selector} que ${nomeDaFolha(posterior)} declara fora de @media`
+    }
+  }
+
+  if (media === null) {
+    // `addRuleTo(folha.root, …)`: âncora é o último filho top-level que NÃO é
+    // at-rule — sem ele, a regra base nasceria depois dos @media e venceria o
+    // responsivo por ordem de origem.
+    if (folha.root.nodes.length === 0) return `${nome} está vazia, não há onde ancorar a regra nova`
+    if (!folha.root.nodes.some(n => n.type !== 'atrule')) {
+      return `${nome} só tem blocos @media, e uma regra base ali nasceria depois deles`
+    }
+    return null
+  }
+
+  const existente = findMedia(folha, media)
+  if (existente) {
+    // `addRuleTo(bloco, …)`: âncora é o último filho do bloco.
+    return (existente.nodes?.length ?? 0) > 0 ? null : `o bloco @media ${media} de ${nome} está vazio`
+  }
+
+  const parsed = parseMediaQuery(media)
+  // Media query não dimensional não é problema DESTA folha — nenhuma folha
+  // recebe escrita automática nela, e a recusa (com a mensagem própria) sai
+  // de `criarRegraNaPosicaoPadrao`. Trocar essa recusa por um degradê que
+  // percorre folha a folha só repetiria a mesma frase N vezes.
+  if (!parsed) return null
+
+  return temMediaDoTipo(folha, parsed.kind)
+    ? null
+    : `${nome} não tem nenhum @media com ${parsed.kind}-width para servir de âncora`
+}
+
+/** A folha que vai receber a regra nova, ou o motivo de não haver nenhuma. */
+export type EscolhaDeFolha =
+  | { ok: true; folha: FonteCss }
+  | { ok: false; motivo: string }
+
+/**
+ * Escolhe a folha que recebe a regra nova para ESTE `media`, degradando em
+ * ordem de documento: a de ordem maior primeiro (a que vence a cascata) e, se
+ * ela não puder ancorar a escrita, a anterior, e assim por diante. Se nenhuma
+ * servir, o resultado é o motivo — que `decide` transforma em nível 4, como a
+ * spec §5.4 já manda no caso vizinho (documento sem folha nenhuma), em vez de
+ * um erro na cara do usuário.
+ *
+ * Escrever na folha ANTERIOR continua correto para a cascata: a folha
+ * descartada não tem regra concorrente para este seletor (é vazia, ou só tem
+ * @media), então a regra criada na anterior continua vencendo todas as outras
+ * que vieram antes dela.
+ */
+export function escolherFolhaParaRegraNova(
+  ctx: DocContext,
+  selector: string,
+  media: string | null,
+): EscolhaDeFolha {
+  const candidatas = candidatasParaRegraNova(ctx)
+  if (candidatas.length === 0) return { ok: false, motivo: motivoSemFolhaParaRegraNova(ctx) }
+
+  const recusas: string[] = []
+  for (const folha of candidatas) {
+    const porque = porQueNaoRecebeRegraNova(ctx, folha, selector, media)
+    if (!porque) return { ok: true, folha }
+    recusas.push(porque)
+  }
+  return {
+    ok: false,
+    motivo: `nenhuma folha deste documento pode receber a regra nova: ${[...new Set(recusas)].join('; ')}`,
+  }
 }
 
 /**
@@ -181,12 +324,13 @@ export function decide(ctx: DocContext, req: PatchRequest, scope: Scope = 'all')
       : { level: 2, kind: 'add-decl', rule, targets }
   }
 
-  // Nível 3 precisa de uma folha pra receber a regra nova. Sem NENHUMA
-  // (documento sem `<style>` e sem `.css` local legível), o fallback é o
-  // nível 4 com o motivo declarado — nunca escrever em algum lugar por
-  // conveniência.
-  if (!folhaParaRegraNova(ctx)) {
-    return { level: 4, kind: 'inline', reason: motivoSemFolhaParaRegraNova(ctx), targets }
+  // Nível 3 precisa de uma folha que POSSA ancorar a regra nova. Sem
+  // nenhuma — nem a última, nem as anteriores — o fallback é o nível 4 com o
+  // motivo declarado, nunca escrever em algum lugar por conveniência nem
+  // estourar um erro no meio da execução.
+  const escolha = escolherFolhaParaRegraNova(ctx, req.selector, req.media)
+  if (!escolha.ok) {
+    return { level: 4, kind: 'inline', reason: escolha.motivo, targets }
   }
 
   return { level: 3, kind: 'create-rule', media: req.media, targets }
@@ -237,10 +381,12 @@ function validarCampo(campo: 'prop' | 'value' | 'selector', texto: string): void
 function criarRegraNaPosicaoPadrao(
   ed: Editor, ctx: DocContext, media: string | null, selector: string, prop: string, value: string,
 ): void {
-  const folha = folhaParaRegraNova(ctx)
-  // `decide` já devolve nível 4 quando não há folha nenhuma; chegar aqui sem
-  // folha seria um pedido montado à mão contra um contexto vazio.
-  if (!folha) throw new Error(motivoSemFolhaParaRegraNova(ctx))
+  const escolha = escolherFolhaParaRegraNova(ctx, selector, media)
+  // `decide` já devolve nível 4 quando nenhuma folha pode receber a regra;
+  // chegar aqui sem folha seria um pedido montado à mão contra um contexto
+  // que a política já teria recusado.
+  if (!escolha.ok) throw new Error(escolha.motivo)
+  const folha = escolha.folha
 
   if (media === null) {
     ed.addRuleTo(folha.root, selector, { [prop]: value })
@@ -254,6 +400,49 @@ function criarRegraNaPosicaoPadrao(
   const parsed = parseMediaQuery(media)
   if (!parsed) throw new Error(`media query não dimensional não recebe escrita automática: ${media}`)
   ed.ensureMedia(folha, parsed.px, parsed.kind, selector, { [prop]: value })
+}
+
+/**
+ * A `ordem` da folha em que ESTA decisão vai gravar (ou acabou de gravar) —
+ * `undefined` quando a decisão não escreve CSS (texto, nível 4).
+ *
+ * Espelha, ramo a ramo, o roteamento de `execute`: é a MESMA pergunta que
+ * `execute` responde ao escolher onde escrever, só que devolvida em vez de
+ * executada. Precisa existir porque o eco da gravação (`rule`, em serve.ts)
+ * ia para o cliente com `{selector, media, value}` e SEM a fonte: o cliente
+ * então atualizava a PRIMEIRA entrada de `__ZK_RULES` com aquele par
+ * seletor+media, que num projeto com `tokens.css` + `components.css`
+ * declarando o mesmo `.card` é justamente a que o navegador IGNORA. O
+ * segundo A+ recalculava a partir de um valor obsoleto e o arquivo diminuía
+ * quando o usuário pediu para aumentar.
+ *
+ * Chame ANTES de recarregar o `ctx`: as `Rule` da decisão pertencem aos
+ * `root` do contexto que a produziu.
+ */
+export function fonteDaEscrita(ctx: DocContext, req: PatchRequest, d: Decision): number | undefined {
+  const seletorPedido = req.kind === 'style' ? req.selector : ''
+  switch (d.kind) {
+    case 'set-value':
+    case 'add-decl':
+      return fonteDaRegra(ctx, d.rule)?.ordem
+    case 'create-rule': {
+      const escolha = escolherFolhaParaRegraNova(ctx, seletorPedido, d.media)
+      return escolha.ok ? escolha.folha.ordem : undefined
+    }
+    case 'only-this': {
+      const acao = d.action
+      if (acao.kind === 'set-value' || acao.kind === 'add-decl') return fonteDaRegra(ctx, acao.rule)?.ordem
+      // Regra original existe: a modificadora nasce na folha DELA
+      // (`insertRuleAfter`); sem original, na posição padrão do nível 3 — e aí
+      // o seletor é o da CLASSE MODIFICADORA, não o original.
+      if (acao.anchorRule) return fonteDaRegra(ctx, acao.anchorRule)?.ordem
+      const escolha = escolherFolhaParaRegraNova(ctx, `.${d.className}`, acao.media)
+      return escolha.ok ? escolha.folha.ordem : undefined
+    }
+    case 'set-text':
+    case 'inline':
+      return undefined
+  }
 }
 
 /** Aplica a decisão no Editor. Nunca escreve !important. */
@@ -318,6 +507,9 @@ export function execute(ed: Editor, ctx: DocContext, req: PatchRequest, d: Decis
     }
 
     case 'inline':
-      throw new Error(`fallback inline não implementado no M1 (motivo: ${d.reason})`)
+      // Esta frase chega inteira à barra do usuário — por isso ela não cita
+      // "M1" (nome de milestone não significa nada pra quem está editando a
+      // própria página) e o motivo, que já nomeia os arquivos, vem junto.
+      throw new Error(`não consegui gravar esta mudança em nenhuma folha: ${d.reason}`)
   }
 }

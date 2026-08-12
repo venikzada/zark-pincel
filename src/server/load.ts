@@ -1,11 +1,11 @@
-import { readFileSync, realpathSync } from 'node:fs'
+import { existsSync, readFileSync, realpathSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { basename } from 'node:path'
 import * as parse5 from 'parse5'
 import { adapter as h2 } from 'parse5-htmlparser2-tree-adapter'
 import * as CSSselect from 'css-select'
 import postcss, { type Root, type Rule } from 'postcss'
-import { descobrirFontes, estaDentroDeSvg, type FonteDescoberta, type FolhaIgnorada, type NoComPai } from './css-sources.js'
+import { descobrirFontes, estaDentroDeSvg, type FonteDescoberta, type FolhaIgnorada, type FolhaVigiada, type NoComPai } from './css-sources.js'
 
 /** Uma folha de CSS editável (bloco `<style>` ou arquivo `.css` local). */
 export interface FonteCss {
@@ -54,6 +54,12 @@ export interface DocContext {
   arquivoHtml: string
   fontes: FonteCss[]
   ignoradas: FolhaIgnorada[]
+  /**
+   * As folhas que NÃO foram carregadas mas cujo caminho conhecemos, com o
+   * estado de existência do carregamento — a trava de gravação confere este
+   * estado junto com os shas. Ver `FolhaVigiada`, em css-sources.ts.
+   */
+  vigiadas: FolhaVigiada[]
 }
 
 interface NoDeStyle extends NoComPai {
@@ -70,6 +76,7 @@ const mapaMotivo: Record<FolhaIgnorada['motivo'], string> = {
   inexistente: 'arquivo não encontrado',
   ilegivel: 'não deu para ler ou não é CSS válido',
   'auto-referencia': 'aponta para o próprio HTML',
+  'nao-e-para-tela': 'não vale para a tela (o media do <link>/<style> não é screen nem all)',
 }
 
 /** Monta a mensagem de erro quando nenhuma fonte de CSS sobrou editável. */
@@ -87,7 +94,16 @@ function mensagemSemFonte(rotulo: string, ignoradas: FolhaIgnorada[]): string {
   return linhas.join('\n')
 }
 
-/** Só as fontes inline — usado por `index()`, que não tem arquivo em disco pra resolver `<link>`. */
+/**
+ * Só as fontes inline — usado por `index()`, que não tem arquivo em disco pra
+ * resolver `<link>`.
+ *
+ * NÃO filtra por `media` (ao contrário de `descobrirFontes`, o caminho de
+ * produção): quem também depende desta função é `blocosDeStyle`, que existe
+ * pra VALIDAR o CSS de um HTML antes de gravá-lo — e um `<style media="print">`
+ * quebrado quebra o arquivo do usuário do mesmo jeito. Validar é olhar todos
+ * os blocos; editar é que precisa olhar só os da tela.
+ */
 function fontesInline(doc: unknown): FonteDescoberta[] {
   const nos = CSSselect.selectAll('style', doc as never) as unknown as NoDeStyle[]
   const ordenados = [...nos].sort((a, b) => {
@@ -134,10 +150,11 @@ function construirFontes(
   descobertas: FonteDescoberta[],
   html: string,
   shaHtml: string,
-): { fontes: FonteCss[]; ignoradas: FolhaIgnorada[] } {
+): { fontes: FonteCss[]; ignoradas: FolhaIgnorada[]; vigiadas: FolhaVigiada[] } {
   const cacheArquivos = new Map<string, { texto: string; sha: string }>()
   const fontes: FonteCss[] = []
   const ignoradas: FolhaIgnorada[] = []
+  const vigiadas: FolhaVigiada[] = []
 
   for (const f of descobertas) {
     if (f.tipo === 'inline') {
@@ -191,17 +208,21 @@ function construirFontes(
       })
     } catch {
       ignoradas.push({ href: f.href ?? f.arquivo, motivo: 'ilegivel' })
+      // Ilegível não é sinônimo de ausente: pode ser permissão (existe) ou o
+      // arquivo ter sumido na corrida (não existe). É o estado de AGORA que a
+      // trava de gravação vai comparar depois — ver `FolhaVigiada`.
+      vigiadas.push({ arquivo: f.arquivo, existe: existsSync(f.arquivo) })
     }
   }
 
-  return { fontes, ignoradas }
+  return { fontes, ignoradas, vigiadas }
 }
 
 function montarContexto(
   doc: unknown,
   html: string,
   arquivoHtml: string,
-  descoberta: { fontes: FonteDescoberta[]; ignoradas: FolhaIgnorada[] },
+  descoberta: { fontes: FonteDescoberta[]; ignoradas: FolhaIgnorada[]; vigiadas: FolhaVigiada[] },
   rotulo: string,
 ): DocContext {
   const shaHtml = createHash('sha256').update(html).digest('hex')
@@ -210,7 +231,7 @@ function montarContexto(
     throw new Error(mensagemSemFonte(rotulo, descoberta.ignoradas))
   }
 
-  const { fontes, ignoradas: ilegiveis } = construirFontes(descoberta.fontes, html, shaHtml)
+  const { fontes, ignoradas: ilegiveis, vigiadas: vigiadasDaLeitura } = construirFontes(descoberta.fontes, html, shaHtml)
 
   return {
     html,
@@ -219,6 +240,7 @@ function montarContexto(
     arquivoHtml,
     fontes,
     ignoradas: [...descoberta.ignoradas, ...ilegiveis],
+    vigiadas: [...descoberta.vigiadas, ...vigiadasDaLeitura],
   }
 }
 
@@ -252,7 +274,13 @@ export function load(file: string): DocContext {
  */
 export function index(html: string): DocContext {
   const doc = parse5.parse(html, { treeAdapter: h2, sourceCodeLocationInfo: true })
-  const descoberta = { fontes: fontesInline(doc), ignoradas: [] as FolhaIgnorada[] }
+  const descoberta = {
+    fontes: fontesInline(doc),
+    ignoradas: [] as FolhaIgnorada[],
+    // Sem arquivo em disco não há `<link>` resolvido — logo, nenhuma folha
+    // externa cuja existência valha vigiar.
+    vigiadas: [] as FolhaVigiada[],
+  }
   return montarContexto(doc, html, '', descoberta, 'HTML fornecido')
 }
 

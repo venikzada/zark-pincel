@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { describe, it, expect } from 'vitest'
 import { resolveGoverning, specificityOf, activeMedia, applyWrittenValue } from '../../src/client/cascade.js'
+import { scaleDeclaredValue } from '../../src/client/css-value.js'
 import type { StampedRule } from '../../src/server/stamp.js'
 
 const RULES: StampedRule[] = [
@@ -241,5 +242,94 @@ describe('applyWrittenValue — C9, defeito 1 (acumulação)', () => {
 
     expect(rules).toHaveLength(1)
     expect(rules[0]?.values?.['font-size']).toBe('2.2rem')
+  })
+})
+
+/**
+ * CRÍTICO 2 do review final: `applyWrittenValue` achava a entrada por
+ * seletor+media — ou seja, a PRIMEIRA. O servidor grava na de `ordem` MAIOR
+ * (a que governa), e o eco não levava a fonte.
+ *
+ * Reprodução do controlador, verificada por execução:
+ *
+ *     tokens.css     : .card { font-size: 8px }   (fonte 0)
+ *     components.css : .card { font-size: 12px }  (fonte 1)
+ *     >>> o cliente acha a de fonte 0, que NAO e a governante (fonte 1)
+ */
+describe('applyWrittenValue — a FOLHA faz parte da identidade da regra (C2)', () => {
+  /** As duas folhas do projeto de design system, o mesmo `.card` nas duas. */
+  const duasFolhas = (): StampedRule[] => [
+    { selector: '.card', media: null, props: ['font-size'], values: { 'font-size': '8px' }, fonte: 0 },
+    { selector: '.card', media: null, props: ['font-size'], values: { 'font-size': '12px' }, fonte: 1 },
+  ]
+
+  it('a entrada da folha CERTA é atualizada, e a da outra fica intacta', () => {
+    const rules = duasFolhas()
+    applyWrittenValue(rules, { selector: '.card', media: null, prop: 'font-size', value: '15px', fonte: 1 })
+
+    expect(rules).toHaveLength(2)
+    expect(rules[0]?.values?.['font-size']).toBe('8px')    // tokens.css, intocada
+    expect(rules[1]?.values?.['font-size']).toBe('15px')   // components.css, a governante
+  })
+
+  it('e o valor lido de volta pelo governante é o que acabou de ser gravado', () => {
+    document.body.innerHTML = '<div class="card">a</div>'
+    const el = document.querySelector('.card')!
+    const rules = duasFolhas()
+
+    applyWrittenValue(rules, { selector: '.card', media: null, prop: 'font-size', value: '15px', fonte: 1 })
+
+    expect(resolveGoverning(el, 'font-size', rules, null)?.value).toBe('15px')
+  })
+
+  /**
+   * O cenário numérico do review, com a conta do `enviarPasso` (overlay.ts)
+   * feita à mão: o passo escala a NOTAÇÃO do autor pelo fator entre o
+   * computado desejado e o computado atual.
+   *
+   * Dois A+ com um re-render no meio (o segundo lê `rules` de novo, como
+   * acontece ao reselecionar o elemento): computado real 16px, declarado
+   * governante 12px. Com o casamento por seletor+media, o segundo passo lia
+   * 12px (a entrada de tokens.css, que nunca foi atualizada) e gravava
+   * 12 * (20/16) = 15px — MENOR que os 16px que já estavam no arquivo. O
+   * usuário apertou "aumentar" e o arquivo diminuiu.
+   */
+  it('dois A+ com re-render no meio: o segundo AUMENTA — nunca diminui', () => {
+    document.body.innerHTML = '<div class="card">a</div>'
+    const el = document.querySelector('.card')!
+    const rules = duasFolhas()
+
+    // Passo 1: o governante declara 12px, o computado é 12px, +4px => 16px.
+    const gov1 = resolveGoverning(el, 'font-size', rules, null)
+    expect(gov1?.value).toBe('12px')
+    const passo1 = scaleDeclaredValue(gov1!.value!, (12 + 4) / 12)
+    expect(passo1.ok && passo1.value).toBe('16px')
+    applyWrittenValue(rules, { selector: '.card', media: null, prop: 'font-size', value: '16px', fonte: 1 })
+
+    // Re-render: o cliente resolve o governante DE NOVO, a partir de `rules`.
+    const gov2 = resolveGoverning(el, 'font-size', rules, null)
+    expect(gov2?.value).toBe('16px')            // com o bug: '12px', o valor obsoleto
+
+    // Passo 2: computado real 16px, +4px => 20px.
+    const passo2 = scaleDeclaredValue(gov2!.value!, (16 + 4) / 16)
+    expect(passo2.ok && passo2.value).toBe('20px')   // com o bug: '15px'
+    expect(parseFloat(passo2.ok ? passo2.value : '0')).toBeGreaterThan(16)
+  })
+
+  it('sem `fonte` no eco (literal antigo), o casamento por seletor+media continua valendo', () => {
+    const rules: StampedRule[] = [
+      { selector: '.card', media: null, props: ['font-size'], values: { 'font-size': '8px' } },
+    ]
+    applyWrittenValue(rules, { selector: '.card', media: null, prop: 'font-size', value: '9px' })
+
+    expect(rules).toHaveLength(1)
+    expect(rules[0]?.values?.['font-size']).toBe('9px')
+  })
+
+  it('regra NOVA (nível 3) nasce carimbada com a folha em que o servidor a criou', () => {
+    const rules: StampedRule[] = []
+    applyWrittenValue(rules, { selector: '.novo', media: null, prop: 'color', value: 'red', fonte: 1 })
+
+    expect(rules[0]?.fonte).toBe(1)
   })
 })

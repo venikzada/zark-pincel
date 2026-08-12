@@ -82,7 +82,7 @@ describe('decide', () => {
     // fallback com motivo, nunca escrita em algum lugar por conveniência.
     const html = '<html><body><p class="solto">oi</p></body></html>'
     const doc = parse5.parse(html, { treeAdapter: h2, sourceCodeLocationInfo: true })
-    const semFolha: DocContext = { html, doc, sha: '', arquivoHtml: '', fontes: [], ignoradas: [] }
+    const semFolha: DocContext = { html, doc, sha: '', arquivoHtml: '', fontes: [], ignoradas: [], vigiadas: [] }
 
     const d = decide(semFolha, req({ selector: '.solto', targetSelector: '.solto' }))
 
