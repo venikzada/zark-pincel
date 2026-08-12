@@ -7,6 +7,16 @@ export interface Breakpoint {
   kind: 'min' | 'max'
   px: number
   node: AtRule
+  /**
+   * A fonte (`FonteCss`) de onde `node` veio. Existe porque `node.source` traz
+   * offsets RELATIVOS ao texto daquela fonte, nunca globais — somar a base de
+   * uma fonte diferente ao offset de `node` aponta pra uma posição sem
+   * sentido no arquivo errado (`abs(fonteErrada, node.source.end.offset)`).
+   * Quem usa um `Breakpoint` como âncora de escrita (`ensureMedia` em
+   * `apply.ts`) precisa filtrar por esta fonte ANTES de escolher a âncora —
+   * nunca pegar emprestado o nó de uma folha pra escrever noutra.
+   */
+  fonte: FonteCss
 }
 
 export interface ConventionInfo {
@@ -50,7 +60,7 @@ export function detectConvention(ctx: DocContext): ConventionInfo {
       if (!parsed) return                     // prefers-reduced-motion, print, etc.
       if (parsed.kind === 'min') min++
       else max++
-      bps.push({ ...parsed, node: at })
+      bps.push({ ...parsed, node: at, fonte })
     })
   }
 

@@ -217,4 +217,72 @@ describe('leitura sobre N fontes (M5 parte 2)', () => {
     expect(findMedia(fonte1!, '(max-width: 600px)')).not.toBeNull()
     expect(findMedia(fonte1!, '(max-width: 900px)')).toBeNull()
   })
+
+  /**
+   * CRÍTICO (review): `Breakpoint.node` traz offsets relativos ao texto da
+   * fonte de onde ele veio — quem usa um `Breakpoint` como âncora de
+   * escrita (`ensureMedia` em apply.ts) precisa saber de qual fonte ele é,
+   * senão soma a base do arquivo ERRADO ao offset e corrompe a marcação
+   * (reproduzido pelo controlador: uma `}` nascendo dentro de um atributo
+   * HTML). Este teste prova que `detectConvention` carimba cada
+   * `Breakpoint` com a fonte CERTA, não só que os conta.
+   */
+  it('detectConvention com @media nas DUAS folhas — cada Breakpoint aponta para a fonte CERTA', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'convention-bp-fonte-'))
+    try {
+      const css = join(dir, 'components.css')
+      const html = join(dir, 'index.html')
+      writeFileSync(css, '@media (max-width: 500px) { .card { padding: 8px; } }\n', 'utf8')
+      writeFileSync(html, `<html><head>
+<link rel="stylesheet" href="components.css">
+<style>@media (max-width: 900px) { .titulo { font-size: 18px; } }</style>
+</head><body><div class="card"><h1 class="titulo">Oi</h1></div></body></html>
+`, 'utf8')
+      const ctx = load(html)
+      const info = detectConvention(ctx)
+
+      const bp900 = info.bps.find(b => b.px === 900)
+      const bp500 = info.bps.find(b => b.px === 500)
+      expect(bp900).toBeDefined()
+      expect(bp500).toBeDefined()
+
+      const fonteInline = ctx.fontes.find(f => f.tipo === 'inline')!
+      const fonteExterna = ctx.fontes.find(f => f.tipo === 'arquivo')!
+
+      // comparação de IDENTIDADE — o mesmo objeto FonteCss de ctx.fontes,
+      // não só um campo que bata por coincidência
+      expect(bp900?.fonte).toBe(fonteInline)
+      expect(bp500?.fonte).toBe(fonteExterna)
+      expect(bp900?.fonte).not.toBe(bp500?.fonte)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  /**
+   * Important (review): duas fontes já estavam cobertas; falta o caso com
+   * TRÊS, provando que a cascata não para na segunda por acidente de
+   * implementação (ex.: um `if`/`else` binário disfarçado de loop).
+   */
+  it('TRÊS fontes com a MESMA regra — findRule devolve a da TERCEIRA (a que vence a cascata)', () => {
+    const html = `<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <style>.card { padding: 8px; }</style>
+  <style>.card { padding: 16px; }</style>
+  <style>.card { padding: 24px; }</style>
+</head>
+<body><div class="card">a</div></body>
+</html>`
+    const ctx = index(html)
+    expect(ctx.fontes).toHaveLength(3)
+
+    const achada = findRule(ctx, '.card')
+    expect(achada).not.toBeNull()
+    const decl = achada!.nodes.find(n => n.type === 'decl' && n.prop === 'padding')
+    expect(decl && 'value' in decl ? decl.value : null).toBe('24px')
+
+    const fonteDaAchada = ctx.fontes.find(f => f.root === achada!.root())
+    expect(fonteDaAchada?.ordem).toBe(2)
+  })
 })

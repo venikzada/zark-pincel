@@ -205,6 +205,39 @@ describe('stamp', () => {
       expect(s.rules.indexOf(ra!)).toBeLessThan(s.rules.indexOf(rb!))
     })
 
+    /**
+     * Important (review): duas fontes já estavam cobertas; falta o caso com
+     * TRÊS, provando que a ordem 0, 1, 2 se mantém e não é um acidente de
+     * implementação binária.
+     */
+    it('TRÊS fontes — __ZK_RULES mantém a ordem 0, 1, 2', () => {
+      const html = `<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <style>.a { color: red; }</style>
+  <style>.b { color: blue; }</style>
+  <style>.c { color: green; }</style>
+</head>
+<body>
+  <div class="a">x</div>
+  <div class="b">y</div>
+  <div class="c">z</div>
+</body>
+</html>`
+      const ctx = index(html)
+      expect(ctx.fontes).toHaveLength(3)
+      const s = stamp(ctx, '/* overlay */')
+
+      const ra = s.rules.find(r => r.selector === '.a')
+      const rb = s.rules.find(r => r.selector === '.b')
+      const rc = s.rules.find(r => r.selector === '.c')
+      expect(ra?.fonte).toBe(0)
+      expect(rb?.fonte).toBe(1)
+      expect(rc?.fonte).toBe(2)
+      expect(s.rules.indexOf(ra!)).toBeLessThan(s.rules.indexOf(rb!))
+      expect(s.rules.indexOf(rb!)).toBeLessThan(s.rules.indexOf(rc!))
+    })
+
     it('regressão: documento de uma fonte só produz __ZK_RULES idêntico ao de antes — comparado com um literal', () => {
       const html = `<!DOCTYPE html>
 <html lang="pt-BR">

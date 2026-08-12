@@ -233,9 +233,20 @@ export class Editor {
     }
 
     const info = detectConvention(this.ctx)
-    const mesmoTipo = info.bps.filter(b => b.kind === kind)
+    // `detectConvention`/`findMedia` sempre buscam/escrevem em `ctx.root` — a
+    // fonte de compatibilidade — logo é dela que este bloco novo nasce.
+    const fonte = fonteDoContainer(this.ctx, this.ctx.root)
+    // FILTRO OBRIGATÓRIO por fonte: `info.bps` agora traz breakpoints de
+    // QUALQUER fonte do documento (Task 3), mas `b.node.source` tem offsets
+    // relativos ao texto DAQUELA fonte — pegar emprestado um nó de outra
+    // folha como âncora e somar `fonte.base` (a base do HTML) ao offset dele
+    // aponta pra uma posição sem sentido dentro do HTML e corrompe a
+    // marcação (achado do review: `}` injetado dentro de um atributo). Um
+    // breakpoint só serve de âncora se pertencer à MESMA fonte em que este
+    // bloco vai nascer.
+    const mesmoTipo = info.bps.filter(b => b.kind === kind && b.fonte === fonte)
     if (mesmoTipo.length === 0) {
-      throw new Error(`arquivo não tem nenhum @media com ${kind}-width para servir de âncora`)
+      throw new Error(`arquivo não tem nenhum @media com ${kind}-width nesta fonte para servir de âncora`)
     }
 
     const desktopFirst = info.convention !== 'mobile-first'
@@ -248,9 +259,6 @@ export class Editor {
     }
 
     const primeiro = ordenados[0]!
-    // `detectConvention`/`findMedia` sempre buscam em `ctx.root` — a fonte de
-    // compatibilidade — logo é dela que este bloco novo nasce.
-    const fonte = fonteDoContainer(this.ctx, this.ctx.root)
     const ms = this.msFor(fonte)
     const ind = indentOf((ancora ?? primeiro).node)
     const body = Object.entries(decls).map(([p, v]) => `${p}: ${v};`).join(' ')
