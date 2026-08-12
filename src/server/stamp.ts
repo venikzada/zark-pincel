@@ -46,11 +46,24 @@ export interface StampedRule {
  */
 export type ContagemDeIgnoradas = Partial<Record<FolhaIgnorada['motivo'], number>>
 
+/**
+ * O `href` de cada folha ignorada, agrupado pelo MESMO motivo da contagem —
+ * vai pra página como `__ZK_IGNORADAS_ARQUIVOS`.
+ *
+ * Existe porque contagem sozinha não basta pra dizer a verdade: quando o
+ * motivo é `inexistente`/`ilegivel`/`auto-referencia`, a folha é DO USUÁRIO
+ * (sumiu, truncou, ficou sem permissão) e o que ele precisa é do NOME pra ir
+ * conferir. Já em `remota`/`fora-da-pasta` o nome é uma URL de CDN que só
+ * ocuparia a faixa — a barra usa o nome onde ele ajuda, e o número onde não.
+ */
+export type ArquivosIgnorados = Partial<Record<FolhaIgnorada['motivo'], string[]>>
+
 export interface Stamped {
   html: string
   rules: StampedRule[]
   count: number
   ignoradas: ContagemDeIgnoradas
+  arquivosIgnorados: ArquivosIgnorados
 }
 
 interface LocatedElement {
@@ -114,8 +127,10 @@ export function stamp(ctx: DocContext, overlayScript: string, arquivo = ''): Sta
   // o href de uma folha remota pode ser longo o bastante pra tomar a faixa
   // inteira. Motivo repetido soma — duas folhas remotas contam 2.
   const ignoradas: ContagemDeIgnoradas = {}
+  const arquivosIgnorados: ArquivosIgnorados = {}
   for (const i of ctx.ignoradas) {
     ignoradas[i.motivo] = (ignoradas[i.motivo] ?? 0) + 1
+    arquivosIgnorados[i.motivo] = [...(arquivosIgnorados[i.motivo] ?? []), i.href]
   }
 
   // Escapa "<" (equivalente dentro de JSON) para que um seletor contendo a
@@ -125,12 +140,14 @@ export function stamp(ctx: DocContext, overlayScript: string, arquivo = ''): Sta
   const shaJson = JSON.stringify(ctx.sha).replace(/</g, '\\u003c')
   const arquivoJson = JSON.stringify(arquivo).replace(/</g, '\\u003c')
   const ignoradasJson = JSON.stringify(ignoradas).replace(/</g, '\\u003c')
+  const arquivosIgnoradosJson = JSON.stringify(arquivosIgnorados).replace(/</g, '\\u003c')
 
   const payload = `<script>
 window.__ZK_RULES = ${rulesJson};
 window.__ZK_SHA = ${shaJson};
 window.__ZK_ARQUIVO = ${arquivoJson};
 window.__ZK_IGNORADAS = ${ignoradasJson};
+window.__ZK_IGNORADAS_ARQUIVOS = ${arquivosIgnoradosJson};
 </script>
 <script type="module">
 ${overlayScript}
@@ -140,5 +157,5 @@ ${overlayScript}
   if (fechaBody === -1) ms.append(payload)
   else ms.appendLeft(fechaBody, payload)
 
-  return { html: ms.toString(), rules, count, ignoradas }
+  return { html: ms.toString(), rules, count, ignoradas, arquivosIgnorados }
 }
