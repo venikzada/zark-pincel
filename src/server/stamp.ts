@@ -2,6 +2,7 @@ import MagicString from 'magic-string'
 import * as CSSselect from 'css-select'
 import type { Declaration } from 'postcss'
 import type { DocContext } from './load.js'
+import type { FolhaIgnorada } from './css-sources.js'
 import { isEditableRule, mediaOf } from './convention.js'
 
 export interface StampedRule {
@@ -21,12 +22,48 @@ export interface StampedRule {
    * existia (`props`), nunca o que estava escrito nela.
    */
   values?: Record<string, string>
+  /**
+   * `ordem` (`FonteCss.ordem`) da fonte de onde esta regra veio — a posição
+   * dela na cascata. Sem isto, o cliente não tem como saber que a regra que
+   * ele está vendo em `.card` é a de `tokens.css` (ordem 0) ou a de
+   * `components.css` (ordem 1) que a sobrescreve — e as duas podem aparecer
+   * em `__ZK_RULES` com o mesmo seletor.
+   *
+   * Opcional pela MESMA razão de `values`: não quebrar os literais de teste
+   * (client-side, que constroem `StampedRule` à mão) escritos antes desta
+   * extensão — `stamp()` sempre preenche.
+   */
+  fonte?: number
 }
+
+/**
+ * Quantas folhas o editor NÃO enxerga, por motivo (`FolhaIgnorada.motivo`) —
+ * a folha remota do Google Fonts, a que aponta pra fora da pasta, a que
+ * sumiu. Vai pra página como `__ZK_IGNORADAS` para a barra poder dizer o
+ * número: sem isso, uma regra que vem de CSS remoto faz a ferramenta parecer
+ * quebrada ("cliquei e ele não acha a regra") em vez de honesta ("tem 1 folha
+ * que eu não enxergo").
+ */
+export type ContagemDeIgnoradas = Partial<Record<FolhaIgnorada['motivo'], number>>
+
+/**
+ * O `href` de cada folha ignorada, agrupado pelo MESMO motivo da contagem —
+ * vai pra página como `__ZK_IGNORADAS_ARQUIVOS`.
+ *
+ * Existe porque contagem sozinha não basta pra dizer a verdade: quando o
+ * motivo é `inexistente`/`ilegivel`/`auto-referencia`, a folha é DO USUÁRIO
+ * (sumiu, truncou, ficou sem permissão) e o que ele precisa é do NOME pra ir
+ * conferir. Já em `remota`/`fora-da-pasta` o nome é uma URL de CDN que só
+ * ocuparia a faixa — a barra usa o nome onde ele ajuda, e o número onde não.
+ */
+export type ArquivosIgnorados = Partial<Record<FolhaIgnorada['motivo'], string[]>>
 
 export interface Stamped {
   html: string
   rules: StampedRule[]
   count: number
+  ignoradas: ContagemDeIgnoradas
+  arquivosIgnorados: ArquivosIgnorados
 }
 
 interface LocatedElement {
@@ -63,19 +100,38 @@ export function stamp(ctx: DocContext, overlayScript: string, arquivo = ''): Sta
   }
 
   const rules: StampedRule[] = []
-  ctx.root.walkRules(r => {
-    // Regra dentro de @supports/@keyframes/@layer/@container não é a regra
-    // da raiz — expô-la em __ZK_RULES faz o cliente achar que ela governa,
-    // pedir gravação nela, e a tela não mudar (I1). Omitimos por completo.
-    if (!isEditableRule(r)) return
-    const decls = r.nodes.filter((n): n is Declaration => n.type === 'decl')
-    rules.push({
-      selector: r.selector,
-      media: mediaOf(r),
-      props: decls.map(d => d.prop),
-      values: Object.fromEntries(decls.map(d => [d.prop, d.value])),
+  // Em ordem CRESCENTE de `ordem` (a cascata) — a regra de uma folha
+  // posterior (ex.: components.css) precisa aparecer DEPOIS da de uma folha
+  // anterior (ex.: tokens.css) em __ZK_RULES, espelhando a ordem que o
+  // navegador usa pra decidir quem vence.
+  const fontesEmOrdem = [...ctx.fontes].sort((a, b) => a.ordem - b.ordem)
+  for (const fonte of fontesEmOrdem) {
+    fonte.root.walkRules(r => {
+      // Regra dentro de @supports/@keyframes/@layer/@container não é a
+      // regra da raiz — expô-la em __ZK_RULES faz o cliente achar que ela
+      // governa, pedir gravação nela, e a tela não mudar (I1). Omitimos por
+      // completo.
+      if (!isEditableRule(r)) return
+      const decls = r.nodes.filter((n): n is Declaration => n.type === 'decl')
+      rules.push({
+        selector: r.selector,
+        media: mediaOf(r),
+        props: decls.map(d => d.prop),
+        values: Object.fromEntries(decls.map(d => [d.prop, d.value])),
+        fonte: fonte.ordem,
+      })
     })
-  })
+  }
+
+  // Contagem POR MOTIVO (não uma lista de hrefs): a barra mostra o número, e
+  // o href de uma folha remota pode ser longo o bastante pra tomar a faixa
+  // inteira. Motivo repetido soma — duas folhas remotas contam 2.
+  const ignoradas: ContagemDeIgnoradas = {}
+  const arquivosIgnorados: ArquivosIgnorados = {}
+  for (const i of ctx.ignoradas) {
+    ignoradas[i.motivo] = (ignoradas[i.motivo] ?? 0) + 1
+    arquivosIgnorados[i.motivo] = [...(arquivosIgnorados[i.motivo] ?? []), i.href]
+  }
 
   // Escapa "<" (equivalente dentro de JSON) para que um seletor contendo a
   // sequência "</script" não feche a tag mais cedo e derrube o overlay em
@@ -83,11 +139,15 @@ export function stamp(ctx: DocContext, overlayScript: string, arquivo = ''): Sta
   const rulesJson = JSON.stringify(rules).replace(/</g, '\\u003c')
   const shaJson = JSON.stringify(ctx.sha).replace(/</g, '\\u003c')
   const arquivoJson = JSON.stringify(arquivo).replace(/</g, '\\u003c')
+  const ignoradasJson = JSON.stringify(ignoradas).replace(/</g, '\\u003c')
+  const arquivosIgnoradosJson = JSON.stringify(arquivosIgnorados).replace(/</g, '\\u003c')
 
   const payload = `<script>
 window.__ZK_RULES = ${rulesJson};
 window.__ZK_SHA = ${shaJson};
 window.__ZK_ARQUIVO = ${arquivoJson};
+window.__ZK_IGNORADAS = ${ignoradasJson};
+window.__ZK_IGNORADAS_ARQUIVOS = ${arquivosIgnoradosJson};
 </script>
 <script type="module">
 ${overlayScript}
@@ -97,5 +157,5 @@ ${overlayScript}
   if (fechaBody === -1) ms.append(payload)
   else ms.appendLeft(fechaBody, payload)
 
-  return { html: ms.toString(), rules, count }
+  return { html: ms.toString(), rules, count, ignoradas, arquivosIgnorados }
 }

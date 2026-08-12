@@ -3,7 +3,15 @@ import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { PilhaDeDesfazer } from '../../src/server/undo.js'
 
-const passo = (antes: string, depois: string, descricao = 'edição') => ({ antes, depois, descricao })
+/**
+ * Um passo de UM arquivo — a forma mais simples de `PassoDeEdicao`, que
+ * agora descreve todos os arquivos que a edição tocou. As asserções deste
+ * arquivo são sobre a ORDEM dos passos, não sobre o conteúdo deles.
+ */
+const passo = (antes: string, depois: string, descricao = 'edição') => ({
+  arquivos: [{ arquivo: '/tmp/index.html', antes, depois }],
+  descricao,
+})
 
 describe('PilhaDeDesfazer', () => {
   it('pilha nova não desfaz nem refaz', () => {

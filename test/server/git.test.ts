@@ -22,7 +22,7 @@ describe('git', () => {
   it('commitEdit cria um commit com a mensagem dada', () => {
     initRepo(dir)
     appendFileSync(join(dir, 'index.html'), '\n<!-- edição 1 -->')
-    const r = commitEdit(dir, 'index.html', 'pincel: .a color')
+    const r = commitEdit(dir, ['index.html'], 'pincel: .a color')
     expect(r).not.toBeNull()
 
     const log = execFileSync('git', ['log', '--oneline'], { cwd: dir, encoding: 'utf8' })
@@ -32,16 +32,16 @@ describe('git', () => {
   it('commitEdit devolve null quando não há mudança', () => {
     initRepo(dir)
     appendFileSync(join(dir, 'index.html'), '\n<!-- x -->')
-    expect(commitEdit(dir, 'index.html', 'primeiro')).not.toBeNull()
-    expect(commitEdit(dir, 'index.html', 'segundo')).toBeNull()
+    expect(commitEdit(dir, ['index.html'], 'primeiro')).not.toBeNull()
+    expect(commitEdit(dir, ['index.html'], 'segundo')).toBeNull()
   })
 
   it('commits sucessivos aparecem no histórico', () => {
     initRepo(dir)
     appendFileSync(join(dir, 'index.html'), '\n<!-- a -->')
-    commitEdit(dir, 'index.html', 'pincel: edição 1')
+    commitEdit(dir, ['index.html'], 'pincel: edição 1')
     appendFileSync(join(dir, 'index.html'), '\n<!-- b -->')
-    commitEdit(dir, 'index.html', 'pincel: edição 2')
+    commitEdit(dir, ['index.html'], 'pincel: edição 2')
 
     const log = execFileSync('git', ['log', '--oneline'], { cwd: dir, encoding: 'utf8' })
     expect(log).toContain('pincel: edição 1')
@@ -65,7 +65,7 @@ describe('git', () => {
     mkdirSync(subpasta)
     writeFileSync(join(subpasta, 'index.html'), '<html>a</html>')
 
-    const r = commitEdit(subpasta, 'index.html', 'pincel: edição na subpasta')
+    const r = commitEdit(subpasta, ['index.html'], 'pincel: edição na subpasta')
     expect(r).not.toBeNull()
 
     const arquivosDoCommit = execFileSync(
@@ -93,13 +93,13 @@ describe('git', () => {
     const base = headSha(dir)
 
     appendFileSync(join(dir, 'index.html'), '\n<!-- edição da sessão -->')
-    commitEdit(dir, 'index.html', 'pincel: edição 1')
+    commitEdit(dir, ['index.html'], 'pincel: edição 1')
 
     // pré-condição: a árvore está limpa (a edição já foi commitada), então o
     // diff seco NÃO mostraria nada — é isso que a base resolve.
-    expect(diffSince(dir, 'index.html', null).trim()).toBe('')
+    expect(diffSince(dir, ['index.html'], null).trim()).toBe('')
 
-    const diff = diffSince(dir, 'index.html', base)
+    const diff = diffSince(dir, ['index.html'], base)
     expect(diff).toContain('+<!-- edição da sessão -->')
     expect(diff).toContain('index.html')
   })
@@ -109,18 +109,18 @@ describe('git', () => {
     const base = headSha(dir)
 
     appendFileSync(join(dir, 'index.html'), '\n<!-- primeira -->')
-    commitEdit(dir, 'index.html', 'pincel: 1')
+    commitEdit(dir, ['index.html'], 'pincel: 1')
     appendFileSync(join(dir, 'index.html'), '\n<!-- segunda -->')
-    commitEdit(dir, 'index.html', 'pincel: 2')
+    commitEdit(dir, ['index.html'], 'pincel: 2')
 
-    const diff = diffSince(dir, 'index.html', base)
+    const diff = diffSince(dir, ['index.html'], base)
     expect(diff).toContain('+<!-- primeira -->')
     expect(diff).toContain('+<!-- segunda -->')
   })
 
   it('diffSince é vazio quando nada mudou desde a base — resposta honesta, não erro', () => {
     initRepo(dir)
-    expect(diffSince(dir, 'index.html', headSha(dir)).trim()).toBe('')
+    expect(diffSince(dir, ['index.html'], headSha(dir)).trim()).toBe('')
   })
 
   it('commita apenas o arquivo editado, não outros modificados na pasta', () => {
@@ -128,7 +128,7 @@ describe('git', () => {
     appendFileSync(join(dir, 'index.html'), '\n<!-- alvo -->')
     writeFileSync(join(dir, 'outro.txt'), 'nao deveria entrar no commit')
 
-    commitEdit(dir, 'index.html', 'pincel: só o alvo')
+    commitEdit(dir, ['index.html'], 'pincel: só o alvo')
 
     const naoRastreado = execFileSync('git', ['status', '--porcelain'], { cwd: dir, encoding: 'utf8' })
     expect(naoRastreado).toContain('outro.txt')   // continua fora do commit

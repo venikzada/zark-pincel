@@ -178,6 +178,14 @@ interface RegraEscrita {
   selector: string
   media: string | null
   value: string
+  /**
+   * A `ordem` da folha em que o servidor gravou. Faz parte da IDENTIDADE da
+   * regra: com duas folhas declarando o mesmo seletor, seletor+media aponta
+   * pra duas entradas de `__ZK_RULES` e só uma governa — ver
+   * `applyWrittenValue`, em cascade.ts. Opcional porque o campo pode não vir
+   * (decisão que não escreveu CSS).
+   */
+  fonte?: number
 }
 
 /** Respostas possíveis do servidor, na forma do protocolo descrito em serve.ts. */
@@ -204,6 +212,7 @@ function ehRegraEscrita(v: unknown): v is RegraEscrita {
   return typeof r.selector === 'string'
     && (r.media === null || typeof r.media === 'string')
     && typeof r.value === 'string'
+    && (r.fonte === undefined || typeof r.fonte === 'number')
 }
 
 function ehRespostaServidor(v: unknown): v is ServerMsg {
@@ -248,6 +257,103 @@ function ehRespostaServidor(v: unknown): v is ServerMsg {
  */
 function escaparHtml(texto: string): string {
   return texto.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+}
+
+/** Uma frase da faixa sobre folhas que o editor não enxerga, com o id do elemento que a mostra. */
+export interface FraseDeFolhaIgnorada {
+  id: string
+  texto: string
+}
+
+/**
+ * Motivos em que a folha NÃO é do usuário: ela vive noutro servidor (CDN,
+ * Google Fonts) ou fora da pasta do HTML. Não há o que consertar — a frase
+ * existe só pra explicar por que aquela regra não aparece no painel.
+ */
+const MOTIVOS_QUE_NAO_SAO_SUAS = ['remota', 'fora-da-pasta']
+
+/**
+ * Motivos em que a folha É do usuário e mesmo assim não entrou: o `.css` dele
+ * sumiu, truncou, ficou sem permissão, ou o `<link>` aponta pro próprio HTML.
+ * Aqui existe SIM o que consertar, e é por isso que a frase precisa ser
+ * outra: mandar o dono de um `components.css` que sumiu procurar por "CDN ou
+ * arquivo fora da pasta" é mandá-lo procurar no lugar errado.
+ */
+const MOTIVOS_SUAS_MAS_ILEGIVEIS = ['inexistente', 'ilegivel', 'auto-referencia']
+
+/**
+ * A folha é do usuário, está lá, é legível — e mesmo assim não vale PARA A
+ * TELA: `<link href="print.css" media="print">` e afins. Frase própria porque
+ * as outras duas mentiriam aqui: o arquivo não é remoto nem ilegível, e
+ * mandar o dono procurar problema nele seria mandá-lo procurar o que não
+ * existe. O que ele precisa saber é que aquilo não muda o que ele está vendo,
+ * então o editor não mexe naquilo.
+ */
+const MOTIVOS_QUE_NAO_SAO_PRA_TELA = ['nao-e-para-tela']
+
+/** Soma as contagens dos motivos pedidos — motivo ausente conta zero. */
+function somarMotivos(contagem: Record<string, number>, motivos: string[]): number {
+  return motivos.reduce((soma, m) => soma + (contagem[m] ?? 0), 0)
+}
+
+/** Os `href` dos motivos pedidos, na ordem em que os motivos foram listados. */
+function nomesDosMotivos(arquivos: Record<string, string[]>, motivos: string[]): string[] {
+  return motivos.flatMap(m => arquivos[m] ?? [])
+}
+
+/**
+ * As frases da faixa sobre folhas que o editor não enxerga — UMA POR CAUSA,
+ * nunca uma soma de tudo com a causa de uma delas colada por cima.
+ *
+ * O servidor conta por motivo (`__ZK_IGNORADAS`) e diz o nome de cada folha
+ * (`__ZK_IGNORADAS_ARQUIVOS`); somar os motivos e afirmar "não é sua" era
+ * falso justamente no caso que mais dói — o `.css` do próprio usuário sumido
+ * ou ilegível — e mandava ele procurar num CDN que não existe.
+ */
+export function frasesDeFolhasIgnoradas(
+  contagem: Record<string, number>,
+  arquivos: Record<string, string[]>,
+): FraseDeFolhaIgnorada[] {
+  const frases: FraseDeFolhaIgnorada[] = []
+
+  const naoSaoSuas = somarMotivos(contagem, MOTIVOS_QUE_NAO_SAO_SUAS)
+  if (naoSaoSuas > 0) {
+    frases.push({
+      id: 'zk-folhas-invisiveis',
+      texto: naoSaoSuas === 1
+        ? '1 folha de estilo não é sua (remota ou fora da pasta) — não dá pra editar por aqui'
+        : `${naoSaoSuas} folhas de estilo não são suas (remotas ou fora da pasta) — não dá pra editar por aqui`,
+    })
+  }
+
+  const ilegiveis = somarMotivos(contagem, MOTIVOS_SUAS_MAS_ILEGIVEIS)
+  if (ilegiveis > 0) {
+    // O nome é o `href` como está escrito no HTML — é o que o usuário
+    // reconhece. Sem nome (não deveria acontecer), a frase sai sem a lista em
+    // vez de inventar um arquivo.
+    const nomes = nomesDosMotivos(arquivos, MOTIVOS_SUAS_MAS_ILEGIVEIS)
+    const lista = nomes.length > 0 ? `: ${nomes.join(', ')}` : ''
+    frases.push({
+      id: 'zk-folhas-ilegiveis',
+      texto: ilegiveis === 1
+        ? `1 folha de estilo sua não deu pra ler${lista} — confira se o arquivo existe e está legível`
+        : `${ilegiveis} folhas de estilo suas não deram pra ler${lista} — confira se os arquivos existem e estão legíveis`,
+    })
+  }
+
+  const naoSaoPraTela = somarMotivos(contagem, MOTIVOS_QUE_NAO_SAO_PRA_TELA)
+  if (naoSaoPraTela > 0) {
+    const nomes = nomesDosMotivos(arquivos, MOTIVOS_QUE_NAO_SAO_PRA_TELA)
+    const lista = nomes.length > 0 ? `: ${nomes.join(', ')}` : ''
+    frases.push({
+      id: 'zk-folhas-fora-da-tela',
+      texto: naoSaoPraTela === 1
+        ? `1 folha de estilo sua não vale pra tela (media de impressão ou condicional)${lista} — editar ali não mudaria o que você está vendo`
+        : `${naoSaoPraTela} folhas de estilo suas não valem pra tela (media de impressão ou condicional)${lista} — editar ali não mudaria o que você está vendo`,
+    })
+  }
+
+  return frases
 }
 
 /** Alça devolvida por montarOverlay — bootstrap.ts usa para repassar cada mensagem que chega do WebSocket. */
@@ -533,6 +639,15 @@ export function montarOverlay(root: ShadowRoot, enviar: (m: unknown) => void): O
   // a edição já está no disco quando o `ok` chega — estes valores são o
   // recibo dela.
   const arquivoEmEdicao = (window as unknown as { __ZK_ARQUIVO?: string }).__ZK_ARQUIVO || '(arquivo)'
+  /**
+   * Folhas que o editor NÃO enxerga, contadas POR MOTIVO pelo servidor, e os
+   * `href` de cada uma. A faixa conta a causa certa — é o que separa "a
+   * ferramenta está quebrada" de "essa regra vem de um CSS que não é seu" e,
+   * principalmente, de "esse CSS é seu, mas eu não consegui ler".
+   */
+  const ignoradasPorMotivo = (window as unknown as { __ZK_IGNORADAS?: Record<string, number> }).__ZK_IGNORADAS ?? {}
+  const arquivosIgnorados = (window as unknown as { __ZK_IGNORADAS_ARQUIVOS?: Record<string, string[]> }).__ZK_IGNORADAS_ARQUIVOS ?? {}
+  const frasesDasFolhasIgnoradas = frasesDeFolhasIgnoradas(ignoradasPorMotivo, arquivosIgnorados)
   let edicoesDaSessao = 0
   let horaDaUltimaGravacao: string | null = null
   let avisoGitDaSessao: string | null = null
@@ -609,11 +724,21 @@ export function montarOverlay(root: ShadowRoot, enviar: (m: unknown) => void): O
     // existe passo pra desfazer de verdade.
     const resumo = podeDesfazerAgora ? `${base} · Ctrl+Z desfaz` : base
 
+    // Uma folha que a ferramenta não lê some do painel sem explicação nenhuma
+    // — o usuário clica num elemento governado por ela e conclui que o editor
+    // não funciona. A frase é fixa na faixa, não um aviso que passa. Uma
+    // frase por CAUSA (ver `frasesDeFolhasIgnoradas`): "não é sua" e "é sua,
+    // mas não deu pra ler" mandam o usuário procurar em lugares diferentes.
+    const invisiveis = frasesDasFolhasIgnoradas
+      .map(f => `<div class="zk-estado-txt" id="${f.id}">${escaparHtml(f.texto)}</div>`)
+      .join('')
+
     estado.innerHTML = `
       <div class="zk-estado-linha">
         <span class="zk-estado-txt${horaDaUltimaGravacao ? ' zk-estado-salvo' : ''}">${escaparHtml(resumo)}</span>
         <button type="button" id="zk-ver-alteracoes">Ver alterações</button>
       </div>
+      ${invisiveis}
       ${avisoDeDesfazer === null ? '' : `<div class="zk-estado-txt zk-estado-salvo" id="zk-aviso-desfazer">${escaparHtml(avisoDeDesfazer)}</div>`}
       ${avisoGitDaSessao ? `<div class="aviso">${escaparHtml(avisoGitDaSessao)}</div>` : ''}
       ${textoDoDiff === null ? '' : `<textarea class="zk-diff" id="zk-diff" readonly spellcheck="false">${escaparHtml(textoDoDiff)}</textarea>`}`
@@ -1145,7 +1270,13 @@ export function montarOverlay(root: ShadowRoot, enviar: (m: unknown) => void): O
           // pra ela é o que faz o passo seguinte editar só este elemento,
           // em vez de voltar a mexer na regra base.
           if (msg.rule) {
-            applyWrittenValue(rules, { selector: msg.rule.selector, media: msg.rule.media, prop, value: msg.rule.value })
+            applyWrittenValue(rules, {
+              selector: msg.rule.selector, media: msg.rule.media, prop, value: msg.rule.value,
+              // A folha em que a escrita CAIU — sem ela, a entrada atualizada
+              // podia ser a de outra folha com o mesmo seletor (ver
+              // `applyWrittenValue`).
+              fonte: msg.rule.fonte,
+            })
             govAtual = {
               selector: msg.rule.selector,
               media: msg.rule.media,

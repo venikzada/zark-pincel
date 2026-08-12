@@ -105,19 +105,37 @@ export function resolveGoverning(
  * classe do bug do `sha` desatualizado já corrigido em bootstrap.ts, só que
  * pra `__ZK_RULES` em vez do sha).
  *
- * Atualiza a entrada existente (mesmo par seletor+media) se houver — o caso
- * normal (nível 1/2, edita a regra que já existia). Cria uma entrada nova
- * quando a gravação criou uma regra que `rules` ainda não conhecia: nível 3
- * (regra nova pro seletor original) ou nível 5 do "só este" (a classe
- * modificadora nunca existiu em `rules` antes da primeira edição "só este").
- * Mutação in-place de propósito — é a mesma referência que `resolveGoverning`
- * vai ler da próxima vez que ALGUM elemento for selecionado.
+ * Atualiza a entrada existente (mesma FOLHA, mesmo par seletor+media) se
+ * houver — o caso normal (nível 1/2, edita a regra que já existia). Cria uma
+ * entrada nova quando a gravação criou uma regra que `rules` ainda não
+ * conhecia: nível 3 (regra nova pro seletor original) ou nível 5 do "só este"
+ * (a classe modificadora nunca existiu em `rules` antes da primeira edição
+ * "só este"). Mutação in-place de propósito — é a mesma referência que
+ * `resolveGoverning` vai ler da próxima vez que ALGUM elemento for
+ * selecionado.
+ *
+ * A FOLHA (`written.fonte`, a `ordem` que o servidor ecoa) faz parte da
+ * identidade da entrada, e não é detalhe: `tokens.css` e `components.css`
+ * declarando o mesmo `.card` produzem DUAS entradas com o mesmo par
+ * seletor+media, e o servidor grava na de ordem MAIOR (a que governa). Casar
+ * só por seletor+media achava a PRIMEIRA — a que o navegador ignora — e
+ * deixava a governante com o valor do carregamento. O passo seguinte
+ * escalava o valor obsoleto contra o computado real e gravava um número
+ * MENOR do que o já gravado: apertar "aumentar" diminuía o arquivo.
+ *
+ * `fonte` ausente (literal de teste anterior a este campo) volta ao
+ * casamento por seletor+media — nunca deixa de achar uma entrada que antes
+ * achava.
  */
 export function applyWrittenValue(
   rules: StampedRule[],
-  written: { selector: string; media: string | null; prop: string; value: string },
+  written: { selector: string; media: string | null; prop: string; value: string; fonte?: number },
 ): void {
-  const existente = rules.find(r => r.selector === written.selector && r.media === written.media)
+  const existente = rules.find(r =>
+    r.selector === written.selector
+    && r.media === written.media
+    && (written.fonte === undefined || r.fonte === written.fonte),
+  )
   if (existente) {
     existente.values = { ...existente.values, [written.prop]: written.value }
     if (!existente.props.includes(written.prop)) existente.props = [...existente.props, written.prop]
@@ -128,5 +146,6 @@ export function applyWrittenValue(
     media: written.media,
     props: [written.prop],
     values: { [written.prop]: written.value },
+    fonte: written.fonte,
   })
 }

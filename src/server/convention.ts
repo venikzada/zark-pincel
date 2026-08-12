@@ -1,5 +1,5 @@
 import type { AtRule, Rule } from 'postcss'
-import type { DocContext } from './load.js'
+import type { DocContext, FonteCss } from './load.js'
 
 export type Convention = 'mobile-first' | 'desktop-first' | 'indefinido'
 
@@ -7,6 +7,16 @@ export interface Breakpoint {
   kind: 'min' | 'max'
   px: number
   node: AtRule
+  /**
+   * A fonte (`FonteCss`) de onde `node` veio. Existe porque `node.source` traz
+   * offsets RELATIVOS ao texto daquela fonte, nunca globais — somar a base de
+   * uma fonte diferente ao offset de `node` aponta pra uma posição sem
+   * sentido no arquivo errado (`abs(fonteErrada, node.source.end.offset)`).
+   * Quem usa um `Breakpoint` como âncora de escrita (`ensureMedia` em
+   * `apply.ts`) precisa filtrar por esta fonte ANTES de escolher a âncora —
+   * nunca pegar emprestado o nó de uma folha pra escrever noutra.
+   */
+  fonte: FonteCss
 }
 
 export interface ConventionInfo {
@@ -32,21 +42,27 @@ export function parseMediaQuery(params: string): { kind: 'min' | 'max'; px: numb
 }
 
 /**
- * Determina se o arquivo é escrito mobile-first ou desktop-first,
- * contando min-width contra max-width. Empate é 'indefinido'.
+ * Determina se o PROJETO é escrito mobile-first ou desktop-first, contando
+ * min-width contra max-width em TODAS as fontes (`ctx.fontes`) — não só na de
+ * compatibilidade. Olhar uma folha só erra a convenção sempre que o projeto
+ * tiver `tokens.css` + `components.css`: o breakpoint pode estar inteiro numa
+ * folha que a fonte de compatibilidade nem enxerga, e é essa convenção que
+ * decide onde um `@media` novo é inserido. Empate é 'indefinido'.
  */
 export function detectConvention(ctx: DocContext): ConventionInfo {
   let min = 0
   let max = 0
   const bps: Breakpoint[] = []
 
-  ctx.root.walkAtRules('media', at => {
-    const parsed = parseMediaQuery(at.params)
-    if (!parsed) return                     // prefers-reduced-motion, print, etc.
-    if (parsed.kind === 'min') min++
-    else max++
-    bps.push({ ...parsed, node: at })
-  })
+  for (const fonte of ctx.fontes) {
+    fonte.root.walkAtRules('media', at => {
+      const parsed = parseMediaQuery(at.params)
+      if (!parsed) return                     // prefers-reduced-motion, print, etc.
+      if (parsed.kind === 'min') min++
+      else max++
+      bps.push({ ...parsed, node: at, fonte })
+    })
+  }
 
   const convention: Convention = min > max ? 'mobile-first' : max > min ? 'desktop-first' : 'indefinido'
   return { convention, min, max, bps }
@@ -81,18 +97,33 @@ export function isEditableRule(rule: Rule): boolean {
   return true
 }
 
+/**
+ * Acha a regra que GOVERNA o elemento — a que vence a cascata, não a
+ * primeira que casar. Percorre `ctx.fontes` em ordem CRESCENTE de `ordem` (a
+ * posição na cascata) e, dentro de cada fonte, em ordem de documento; a
+ * última correspondência do conjunto inteiro é a devolvida. Duas folhas
+ * declarando o mesmo seletor — `tokens.css` com um `.card` base e
+ * `components.css` sobrescrevendo — é o caso NORMAL de um projeto com
+ * design system em arquivo separado, não uma exceção: devolver a primeira
+ * (como antes desta task) apontaria a escrita pra regra que o navegador
+ * ignora.
+ */
 export function findRule(ctx: DocContext, selector: string, mediaParams: string | null = null): Rule | null {
   let found: Rule | null = null
-  ctx.root.walkRules(r => {
-    if (found || !isEditableRule(r)) return
-    if (r.selector === selector && mediaOf(r) === mediaParams) found = r
-  })
+  const fontesEmOrdem = [...ctx.fontes].sort((a, b) => a.ordem - b.ordem)
+  for (const fonte of fontesEmOrdem) {
+    fonte.root.walkRules(r => {
+      if (!isEditableRule(r)) return
+      if (r.selector === selector && mediaOf(r) === mediaParams) found = r
+    })
+  }
   return found
 }
 
-export function findMedia(ctx: DocContext, params: string): AtRule | null {
+/** Acha o bloco `@media` com estes `params` dentro da fonte informada. */
+export function findMedia(fonte: FonteCss, params: string): AtRule | null {
   let found: AtRule | null = null
-  ctx.root.walkAtRules('media', at => {
+  fonte.root.walkAtRules('media', at => {
     if (!found && at.params === params) found = at
   })
   return found

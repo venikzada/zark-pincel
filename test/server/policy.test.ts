@@ -1,9 +1,11 @@
 import { describe, it, expect } from 'vitest'
 import { fileURLToPath } from 'node:url'
 import postcss from 'postcss'
-import { load, index } from '../../src/server/load.js'
+import * as parse5 from 'parse5'
+import { adapter as h2 } from 'parse5-htmlparser2-tree-adapter'
+import { load, index, type DocContext } from '../../src/server/load.js'
 import { Editor } from '../../src/server/apply.js'
-import { decide, countTargets, execute, type PatchRequest } from '../../src/server/policy.js'
+import { decide, countTargets, execute, folhaParaRegraNova, type PatchRequest } from '../../src/server/policy.js'
 
 /** Só a variante de estilo do PatchRequest — os literais deste arquivo nunca testam texto. */
 type EstiloPatchRequest = Extract<PatchRequest, { kind: 'style' }>
@@ -11,7 +13,7 @@ type EstiloPatchRequest = Extract<PatchRequest, { kind: 'style' }>
 const fixture = (n: string) => fileURLToPath(new URL(`../fixtures/${n}`, import.meta.url))
 const reparse = (html: string) => {
   const c = index(html)
-  expect(() => postcss.parse(c.css)).not.toThrow()
+  expect(() => postcss.parse(c.fontes[0]!.css)).not.toThrow()
   return c
 }
 
@@ -70,6 +72,77 @@ describe('decide', () => {
       expect(d.reason).toBeTruthy()
       expect(d.targets).toBe(0)
     }
+  })
+
+  it('nível 4 também quando não há NENHUMA folha para receber a regra nova, com o motivo declarado', () => {
+    // Contexto montado à mão de propósito: `load()`/`index()` recusam um
+    // documento sem nenhuma folha editável, então este estado não chega aqui
+    // pelo caminho normal hoje. A política declara o caminho mesmo assim —
+    // o nível 3 precisa de uma folha, e "não tem nenhuma" tem que virar
+    // fallback com motivo, nunca escrita em algum lugar por conveniência.
+    const html = '<html><body><p class="solto">oi</p></body></html>'
+    const doc = parse5.parse(html, { treeAdapter: h2, sourceCodeLocationInfo: true })
+    const semFolha: DocContext = { html, doc, sha: '', arquivoHtml: '', fontes: [], ignoradas: [], vigiadas: [] }
+
+    const d = decide(semFolha, req({ selector: '.solto', targetSelector: '.solto' }))
+
+    expect(d.level).toBe(4)
+    expect(d.kind).toBe('inline')
+    if (d.kind === 'inline') expect(d.reason).toMatch(/folha editável/)
+    expect(folhaParaRegraNova(semFolha)).toBeNull()
+  })
+
+  it('com N folhas, a que recebe regra nova é sempre a de ORDEM MAIOR', () => {
+    // minimo.html tem uma fonte só — a de ordem 0 é também a última
+    expect(folhaParaRegraNova(ctx)).toBe(ctx.fontes[0])
+
+    const duas = index('<html><head><style>.a{color:red}</style><style>.b{color:blue}</style></head><body></body></html>')
+    expect(duas.fontes).toHaveLength(2)
+    expect(folhaParaRegraNova(duas)).toBe(duas.fontes[1])
+  })
+
+  /**
+   * SVG exportado do Figma/Illustrator carrega o próprio `<style>`, e ele
+   * costuma ser o ÚLTIMO do documento — ou seja, venceria o critério de
+   * "última fonte em ordem" e a regra nova nasceria DENTRO DO GRÁFICO, onde
+   * ela não governa nada da página. Responderia `ok`, mudaria o arquivo, e a
+   * tela não mudaria.
+   */
+  const COM_SVG = `<html><head><style>.a{color:red}</style></head><body>
+<svg viewBox="0 0 10 10"><style>.cls-1{fill:#000}</style><path class="cls-1" d="M0 0"/></svg>
+<p class="solto">oi</p>
+</body></html>`
+
+  it('o `<style>` de dentro de um `<svg>` é lido, mas NÃO recebe regra nova — mesmo sendo o último do documento', () => {
+    const ctx = index(COM_SVG)
+
+    expect(ctx.fontes).toHaveLength(2)
+    expect(ctx.fontes[0]!.dentroDeSvg).toBe(false)
+    expect(ctx.fontes[1]!.dentroDeSvg).toBe(true)
+    // a de ORDEM MAIOR é a do svg — e mesmo assim quem recebe é a do <head>
+    expect(ctx.fontes[1]!.ordem).toBeGreaterThan(ctx.fontes[0]!.ordem)
+    expect(folhaParaRegraNova(ctx)).toBe(ctx.fontes[0])
+  })
+
+  it('nível 3 num documento com `<style>` no <head> e `<style>` dentro de `<svg>`: a regra nasce no do <head>', () => {
+    const ctx = index(COM_SVG)
+    const ed = new Editor(ctx)
+    const pedido: PatchRequest = {
+      kind: 'style', selector: '.solto', prop: 'color', value: 'blue',
+      media: null, targetSelector: '.solto', zkId: 0,
+    }
+    const d = decide(ctx, pedido)
+    expect(d.level).toBe(3)
+
+    execute(ed, ctx, pedido, d)
+    const out = ed.toString()
+
+    // a regra existe, uma vez só, e ANTES do `<svg>` — dentro do bloco do <head>
+    expect(out).toContain('.solto {')
+    expect(out.indexOf('.solto {')).toBeLessThan(out.indexOf('<svg'))
+    // o CSS do desenho ficou byte a byte como estava
+    expect(out).toContain('<style>.cls-1{fill:#000}</style>')
+    reparse(out)
   })
 })
 

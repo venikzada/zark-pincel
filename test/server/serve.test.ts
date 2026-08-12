@@ -72,7 +72,12 @@ describe('serve', () => {
       req: { kind: 'style', selector: '.titulo', prop: 'font-size', value: '34px', media: null, targetSelector: '.titulo', zkId: 0 },
     })
 
-    expect(r.rule).toEqual({ selector: '.titulo', media: null, value: '34px' })
+    // `fonte` (a `ordem` da folha em que a escrita caiu) entrou no eco na
+    // correção do C2 do review final: sem ela, o cliente atualizava a
+    // PRIMEIRA entrada de `__ZK_RULES` com o mesmo par seletor+media, que
+    // num projeto de duas folhas não é a governante. `minimo.html` tem uma
+    // folha só — a de ordem 0.
+    expect(r.rule).toEqual({ selector: '.titulo', media: null, value: '34px', fonte: 0 })
     ws.close()
   })
 
@@ -89,7 +94,7 @@ describe('serve', () => {
 
     expect(r.type).toBe('ok')
     expect(r.level).toBe(3)
-    expect(r.rule).toEqual({ selector: 'h1', media: null, value: '700' })
+    expect(r.rule).toEqual({ selector: 'h1', media: null, value: '700', fonte: 0 })
     ws.close()
   })
 
@@ -103,7 +108,7 @@ describe('serve', () => {
     })
 
     expect(r.type).toBe('ok')
-    expect(r.rule).toEqual({ selector: '.card--zk3', media: null, value: '0.5' })
+    expect(r.rule).toEqual({ selector: '.card--zk3', media: null, value: '0.5', fonte: 0 })
     ws.close()
   })
 

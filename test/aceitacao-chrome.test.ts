@@ -305,7 +305,7 @@ describe.skipIf(!chromePath)('aceitação em Chrome real (CDP) — painel, sele�
     // Chrome real antes desta correção) ────────────────────────────────────
     const depoisIndexado = index(depoisNoDisco)
     let reguaHero: { prop: string; value: string }[] = []
-    depoisIndexado.root.walkRules(r => {
+    depoisIndexado.fontes[0]!.root.walkRules(r => {
       // regra da RAIZ (desktop, sem @media) — mesma checagem que o servidor
       // usa (convention.ts) pra distinguir da base do responsivo.
       if (r.selector === '.hero h1' && mediaOf(r) === null) {
@@ -402,7 +402,7 @@ describe.skipIf(!chromePath)('aceitação em Chrome real (CDP) — painel, sele�
     const lerFontSizeDoHeroH1 = (): string => {
       const ctx = index(readFileSync(file, 'utf8'))
       let valor: string | undefined
-      ctx.root.walkRules(r => {
+      ctx.fontes[0]!.root.walkRules(r => {
         if (r.selector === '.hero h1' && mediaOf(r) === null) {
           const decl = r.nodes.find((n): n is Declaration => n.type === 'decl' && n.prop === 'font-size')
           valor = decl?.value
@@ -532,7 +532,7 @@ describe.skipIf(!chromePath)('aceitação em Chrome real (CDP) — painel, sele�
     // CSS reparseia limpo — index() já roda postcss.parse por dentro; se o
     // CSS tivesse ficado malformado, esta linha já teria lançado.
     const reindexado = index(depoisNoDisco)
-    expect(reindexado.root.toString()).toContain('.section-title--zk')
+    expect(reindexado.fontes[0]!.root.toString()).toContain('.section-title--zk')
   }, 20_000)
 
   it('duplo-clique num <p>, digitar e Enter grava o texto novo no arquivo — sem contenteditable no disco', async () => {
@@ -1645,6 +1645,228 @@ describe.skipIf(!chromePath)('aceitação em Chrome real — "Ver alterações" 
     expect(diff).toMatch(/^\+.*font-size/m)
   }, 30_000)
 })
+
+/**
+ * O CRITÉRIO DO MILESTONE M5 em Chrome real: o documento do design system —
+ * `index.html` sem NENHUM `<style>`, CSS em `tokens.css` + `components.css`,
+ * mais um `<link>` remoto do Google Fonts.
+ *
+ * Os testes de servidor provam a mecânica da gravação; estes provam que o
+ * caminho INTEIRO funciona no navegador: a página carrega com o CSS externo,
+ * o overlay monta, o clique seleciona, a tecla grava — e o que muda no disco
+ * é SÓ a folha que governa o elemento.
+ */
+describe.skipIf(!chromePath)('aceitação em Chrome real — M5: HTML sem <style>, CSS em folha externa', () => {
+  let dir: string
+  let file: string
+  let tokens: string
+  let components: string
+  let server: PincelServer
+  let chrome: ChromeHandle
+  let cdp: CdpConnection
+  const limpeza: Array<() => void | Promise<void>> = []
+
+  const FIXTURE_EXTERNO = fileURLToPath(new URL('./fixtures/externo', import.meta.url))
+
+  beforeAll(async () => {
+    if (!chromePath) return
+
+    dir = mkdtempSync(join(tmpdir(), 'pincel-chrome-externo-'))
+    limpeza.push(() => rmSync(dir, { recursive: true, force: true }))
+
+    file = join(dir, 'index.html')
+    tokens = join(dir, 'tokens.css')
+    components = join(dir, 'components.css')
+    for (const nome of ['index.html', 'tokens.css', 'components.css']) {
+      copyFileSync(join(FIXTURE_EXTERNO, nome), join(dir, nome))
+    }
+
+    const overlayScript = await bundleOverlay()
+    server = await serve({ file, overlayScript, useGit: false })
+    limpeza.push(() => server.close())
+
+    const userDataDir = mkdtempSync(join(tmpdir(), 'pincel-chrome-externo-profile-'))
+    limpeza.push(() => rmSync(userDataDir, { recursive: true, force: true }))
+
+    const url = `http://localhost:${server.port}`
+    chrome = await launchHeadlessChrome(chromePath, userDataDir, url)
+    limpeza.push(() => chrome.close())
+
+    cdp = await connectToTab(chrome.port, url)
+    limpeza.push(() => cdp.close())
+
+    await cdp.send('Runtime.enable')
+    await cdp.send('Page.enable')
+    await cdp.send('Emulation.setDeviceMetricsOverride', {
+      width: 1280, height: 800, deviceScaleFactor: 1, mobile: false,
+    })
+    await waitFor(
+      () => evaluate<boolean>(cdp, `typeof window.__ZK_RULES !== 'undefined'`),
+      { message: '__ZK_RULES nunca apareceu — a página/overlay não terminou de carregar' },
+    )
+  }, 30_000)
+
+  afterAll(async () => {
+    for (const tarefa of [...limpeza].reverse()) {
+      try { await tarefa() } catch { /* limpeza best-effort: nunca mascara o erro real do teste */ }
+    }
+  })
+
+  const textoDaFaixa = (): Promise<string> => evaluate<string>(cdp, `
+    (() => { const h = ${ACHAR_HOST}; return h.shadowRoot.querySelector('.zk-estado').textContent; })()
+  `)
+
+  it('a barra informa que existe 1 folha que ela não enxerga (a remota do Google Fonts)', async () => {
+    const texto = await textoDaFaixa()
+
+    expect(texto).toContain('index.html')
+    expect(texto).toContain('1 folha de estilo não é sua')
+    // é UMA, não duas: as duas folhas locais são enxergadas normalmente
+    expect(texto).not.toContain('2 folhas')
+  }, 20_000)
+
+  /**
+   * O teste que prova que o CAMINHO DO NAVEGADOR funciona: não basta o
+   * servidor mandar `__ZK_RULES` com as regras das folhas locais — o Chrome
+   * precisa ter BAIXADO e APLICADO os `.css`.
+   *
+   * Enquanto o servidor respondia o HTML carimbado (como `text/html`) a
+   * QUALQUER URL, `/components.css` chegava como HTML e o Chrome, em
+   * standards mode, recusava aplicar: a página abria sem estilo nenhum. Todas
+   * as propriedades conferidas aqui só podem vir das folhas externas — nenhum
+   * default do navegador produz padding 24px num `div`.
+   */
+  it('o CSS externo está de fato APLICADO na página — getComputedStyle prova o que só o `.css` poderia produzir', async () => {
+    const computado = await evaluate<{ padding: string; fundo: string; larguraMax: string; folhas: number }>(cdp, `
+      (() => {
+        const card = document.querySelector('.card');
+        const pagina = document.querySelector('.pagina');
+        const c = getComputedStyle(card);
+        return {
+          padding: c.paddingTop,
+          fundo: c.backgroundColor,
+          larguraMax: getComputedStyle(pagina).maxWidth,
+          folhas: [...document.styleSheets].filter(f => { try { return f.cssRules.length > 0 } catch { return false } }).length,
+        };
+      })()
+    `)
+
+    // components.css: só ele declara padding no .card (default de div é 0px)
+    expect(computado.padding).toBe('24px')
+    // components.css + tokens.css juntos: background: var(--cor-cartao)
+    expect(computado.fundo).toBe('rgb(242, 242, 242)')
+    // components.css: max-width no container (default de main é none)
+    expect(computado.larguraMax).toBe('960px')
+    // e as DUAS folhas locais entraram de verdade no documento
+    expect(computado.folhas).toBeGreaterThanOrEqual(2)
+  }, 20_000)
+
+  it('clicar no título e apertar ArrowUp grava em components.css — index.html e tokens.css ficam byte a byte idênticos', async () => {
+    // as regras das DUAS folhas locais chegaram ao cliente
+    const seletores = await evaluate<string[]>(cdp, `window.__ZK_RULES.map(r => r.selector)`)
+    expect(seletores).toContain('body')      // tokens.css
+    expect(seletores).toContain('.titulo')   // components.css
+
+    const htmlAntes = readFileSync(file, 'utf8')
+    const tokensAntes = readFileSync(tokens, 'utf8')
+    const componentsAntes = readFileSync(components, 'utf8')
+    expect(componentsAntes).toContain('font-size: 32px;')
+
+    await scrollIntoViewAndSettle(cdp, '.titulo')
+    const ponto = await evaluate<{ x: number; y: number } | null>(cdp, RETANGULO_DE('.titulo'))
+    expect(ponto, 'não achei o .titulo na página servida').not.toBeNull()
+    if (!ponto) return
+
+    await clickAt(cdp, ponto.x, ponto.y)
+    await waitFor(
+      () => evaluate<boolean>(cdp, `
+        (() => {
+          const p = ${ACHAR_HOST}.shadowRoot.querySelector('.painel');
+          return !!(p && p.textContent.includes('.titulo'));
+        })()
+      `),
+      { message: 'o painel nunca mostrou a seleção do .titulo depois do clique' },
+    )
+
+    await pressKey(cdp, 'ArrowUp')
+
+    const componentsDepois = await waitFor(
+      () => { const atual = readFileSync(components, 'utf8'); return atual === componentsAntes ? null : atual },
+      { message: 'o ArrowUp nunca gravou nada em components.css' },
+    )
+
+    // a folha que governa o elemento mudou, e mudou no lugar certo — com o
+    // valor EXATO: 32px declarado + o passo de 2 do ArrowUp. Um regex que
+    // aceitasse qualquer número passaria mesmo com a página sem estilo.
+    expect(componentsDepois).not.toContain('font-size: 32px;')
+    expect(componentsDepois).toMatch(/\.titulo \{\n  font-size: 34px;/)
+    // e nada de carimbo do servidor vazou pro arquivo do usuário
+    expect(componentsDepois).not.toContain('data-zk-id')
+
+    // os outros dois arquivos não foram tocados — byte a byte
+    expect(readFileSync(file, 'utf8')).toBe(htmlAntes)
+    expect(readFileSync(tokens, 'utf8')).toBe(tokensAntes)
+  }, 30_000)
+
+  /**
+   * O teste anterior usa `.titulo`, um `<h1>` cujo valor declarado (32px) é
+   * IGUAL ao default do navegador (2em) — estilizado ou não, o número gravado
+   * sairia o mesmo, e ele não distingue os dois mundos.
+   *
+   * Este usa `.card h2`: 20px declarado contra 24px (1.5em) do default de
+   * `<h2>`. O passo A+/A- escala a notação do autor por
+   * `desejado / computedAtual`, então o número que vai pro disco DENUNCIA qual
+   * computado o navegador tinha na hora:
+   *   - com o `.css` aplicado:  20 × (22/20) = 22px
+   *   - sem o `.css` aplicado:  20 × (26/24) = 21.667px
+   * É o mesmo defeito do Critical 1 visto pela ponta da gravação.
+   */
+  it('num alvo cujo declarado DIFERE do default do navegador, o número gravado é exato: 22px (e nunca 21.667px)', async () => {
+    const componentsAntes = readFileSync(components, 'utf8')
+    expect(componentsAntes).toContain('font-size: 20px;')   // .card h2
+
+    // pré-condição: o navegador está com o valor DECLARADO, não com o default
+    const computadoAntes = await evaluate<string>(cdp, `getComputedStyle(document.querySelector('.card h2')).fontSize`)
+    expect(computadoAntes, 'o <h2> não está com o valor do components.css — o CSS externo não foi aplicado').toBe('20px')
+
+    await scrollIntoViewAndSettle(cdp, '.card h2')
+    const ponto = await evaluate<{ x: number; y: number } | null>(cdp, RETANGULO_DE('.card h2'))
+    expect(ponto, 'não achei o .card h2 na página servida').not.toBeNull()
+    if (!ponto) return
+
+    await clickAt(cdp, ponto.x, ponto.y)
+    await waitFor(
+      () => evaluate<boolean>(cdp, `
+        (() => {
+          const p = ${ACHAR_HOST}.shadowRoot.querySelector('.painel');
+          return !!(p && p.textContent.includes('h2'));
+        })()
+      `),
+      { message: 'o painel nunca mostrou a seleção do h2 depois do clique' },
+    )
+
+    await pressKey(cdp, 'ArrowUp')
+
+    // `.card h2` atinge os DOIS cartões: o diálogo de N elementos aparece
+    // antes de qualquer gravação — respondemos "mudar todos".
+    const botaoTodos = await waitFor(
+      () => evaluate<{ x: number; y: number } | null>(cdp, RETANGULO_NO_SHADOW('#mudar-todos')),
+      { message: 'o diálogo de N elementos nunca apareceu depois do ArrowUp no h2' },
+    )
+    expect(readFileSync(components, 'utf8')).toBe(componentsAntes)   // ainda nada gravado
+    await clickAt(cdp, botaoTodos.x, botaoTodos.y)
+
+    const componentsDepois = await waitFor(
+      () => { const atual = readFileSync(components, 'utf8'); return atual === componentsAntes ? null : atual },
+      { message: 'o "mudar todos" nunca gravou nada em components.css' },
+    )
+
+    expect(componentsDepois).toMatch(/\.card h2 \{\n  font-size: 22px;/)
+    // o número que sairia se a página estivesse SEM o CSS externo aplicado
+    expect(componentsDepois).not.toContain('21.667px')
+  }, 30_000)
+})
+
 
 // Sem Chrome/Chromium instalado, `describe.skipIf` acima já pula a suíte
 // inteira (aparece como "skipped" no relatório, com o nome descritivo da

@@ -1,0 +1,27 @@
+.pagina {
+  max-width: 960px;
+  margin: 0 auto;
+  padding: var(--espaco);
+}
+
+.titulo {
+  font-size: 32px;
+  margin: 0 0 var(--espaco);
+}
+
+.card {
+  padding: 24px;
+  border-radius: var(--raio);
+  background: var(--cor-cartao);
+}
+
+.card h2 {
+  font-size: 20px;
+  margin: 0 0 8px;
+}
+
+@media (max-width: 760px) {
+  .card {
+    padding: 12px;
+  }
+}

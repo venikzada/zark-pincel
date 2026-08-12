@@ -1,6 +1,8 @@
 import { describe, it, expect } from 'vitest'
 import { fileURLToPath } from 'node:url'
-import { readFileSync } from 'node:fs'
+import { readFileSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { load, index } from '../../src/server/load.js'
 import { stamp } from '../../src/server/stamp.js'
 
@@ -19,6 +21,45 @@ describe('stamp', () => {
 
     expect(s.html).toContain('window.__ZK_ARQUIVO = "index.html";')
     expect(readFileSync(path('minimo.html'), 'utf8')).not.toContain('__ZK_ARQUIVO')   // nada disso toca o disco
+  })
+
+  it('injeta __ZK_IGNORADAS com a contagem POR MOTIVO das folhas que não dá pra enxergar', () => {
+    const ctx = load(path('externo/index.html'))
+    const s = stamp(ctx, '/* overlay */', 'index.html')
+
+    // uma remota (o Google Fonts do fixture) e nenhuma de outro motivo
+    expect(s.ignoradas).toEqual({ remota: 1 })
+    expect(s.html).toContain('window.__ZK_IGNORADAS = {"remota":1};')
+  })
+
+  it('e se forem VÁRIAS invisíveis, de motivos diferentes? cada motivo vira sua própria contagem', () => {
+    const html = [
+      '<html><head>',
+      '<link rel="stylesheet" href="https://cdn.exemplo/a.css">',
+      '<link rel="stylesheet" href="https://cdn.exemplo/b.css">',
+      '<link rel="stylesheet" href="sumiu.css">',
+      '<style>.a { color: red }</style>',
+      '</head><body></body></html>',
+    ].join('\n')
+    const dir = mkdtempSync(join(tmpdir(), 'stamp-ignoradas-'))
+    try {
+      const arquivo = join(dir, 'index.html')
+      writeFileSync(arquivo, html, 'utf8')
+      const s = stamp(load(arquivo), '/* overlay */', 'index.html')
+
+      expect(s.ignoradas).toEqual({ remota: 2, inexistente: 1 })
+      expect(s.html).toContain('"remota":2')
+      expect(s.html).toContain('"inexistente":1')
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('documento sem nenhuma folha invisível: a contagem é um objeto VAZIO, nunca ausente', () => {
+    const s = stamp(load(path('minimo.html')), '/* overlay */', 'index.html')
+
+    expect(s.ignoradas).toEqual({})
+    expect(s.html).toContain('window.__ZK_IGNORADAS = {};')
   })
 
   it('escapa "<" no nome do arquivo — um nome hostil não fecha a tag <script> mais cedo', () => {
@@ -175,5 +216,90 @@ describe('stamp', () => {
     expect(m, 'não achei a atribuição de __ZK_RULES no html servido').not.toBeNull()
     const regrasDoNavegador = JSON.parse(m![1]!) as { selector: string }[]
     expect(regrasDoNavegador.some(r => r.selector === '[data-x="</script>"]')).toBe(true)
+  })
+
+  describe('leitura sobre N fontes (M5 parte 2)', () => {
+    it('__ZK_RULES traz as regras das DUAS folhas, e as da folha 1 vêm DEPOIS das da folha 0', () => {
+      const html = `<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <style>.a { color: red; }</style>
+  <style>.b { color: blue; }</style>
+</head>
+<body>
+  <div class="a">x</div>
+  <div class="b">y</div>
+</body>
+</html>`
+      const ctx = index(html)
+      const s = stamp(ctx, '/* overlay */')
+
+      const ra = s.rules.find(r => r.selector === '.a')
+      const rb = s.rules.find(r => r.selector === '.b')
+      expect(ra).toBeDefined()
+      expect(rb).toBeDefined()
+      // carimba com o número da ORDEM da fonte de origem
+      expect(ra?.fonte).toBe(0)
+      expect(rb?.fonte).toBe(1)
+      // e a posição no array também respeita a ordem das fontes: .a (folha 0)
+      // aparece ANTES de .b (folha 1)
+      expect(s.rules.indexOf(ra!)).toBeLessThan(s.rules.indexOf(rb!))
+    })
+
+    /**
+     * Important (review): duas fontes já estavam cobertas; falta o caso com
+     * TRÊS, provando que a ordem 0, 1, 2 se mantém e não é um acidente de
+     * implementação binária.
+     */
+    it('TRÊS fontes — __ZK_RULES mantém a ordem 0, 1, 2', () => {
+      const html = `<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <style>.a { color: red; }</style>
+  <style>.b { color: blue; }</style>
+  <style>.c { color: green; }</style>
+</head>
+<body>
+  <div class="a">x</div>
+  <div class="b">y</div>
+  <div class="c">z</div>
+</body>
+</html>`
+      const ctx = index(html)
+      expect(ctx.fontes).toHaveLength(3)
+      const s = stamp(ctx, '/* overlay */')
+
+      const ra = s.rules.find(r => r.selector === '.a')
+      const rb = s.rules.find(r => r.selector === '.b')
+      const rc = s.rules.find(r => r.selector === '.c')
+      expect(ra?.fonte).toBe(0)
+      expect(rb?.fonte).toBe(1)
+      expect(rc?.fonte).toBe(2)
+      expect(s.rules.indexOf(ra!)).toBeLessThan(s.rules.indexOf(rb!))
+      expect(s.rules.indexOf(rb!)).toBeLessThan(s.rules.indexOf(rc!))
+    })
+
+    it('regressão: documento de uma fonte só produz __ZK_RULES idêntico ao de antes — comparado com um literal', () => {
+      const html = `<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <style>
+    .titulo { font-size: 2rem; }
+    .chip { color: red; }
+  </style>
+</head>
+<body>
+  <div class="titulo">a</div>
+  <span class="chip">b</span>
+</body>
+</html>`
+      const ctx = index(html)
+      const s = stamp(ctx, '/* overlay */')
+
+      expect(s.rules).toEqual([
+        { selector: '.titulo', media: null, props: ['font-size'], values: { 'font-size': '2rem' }, fonte: 0 },
+        { selector: '.chip', media: null, props: ['color'], values: { color: 'red' }, fonte: 0 },
+      ])
+    })
   })
 })
