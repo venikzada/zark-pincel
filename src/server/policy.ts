@@ -1,6 +1,7 @@
+import { basename } from 'node:path'
 import * as CSSselect from 'css-select'
 import type { Declaration, Rule } from 'postcss'
-import type { DocContext } from './load.js'
+import { fonteDaRegra, type DocContext } from './load.js'
 import { findMedia, findRule, parseMediaQuery } from './convention.js'
 import type { Editor } from './apply.js'
 import { setText } from './text.js'
@@ -192,6 +193,35 @@ function criarRegraNaPosicaoPadrao(
   ed.ensureMedia(parsed.px, parsed.kind, selector, { [prop]: value })
 }
 
+/**
+ * TODO(Task 4): esta guarda sai quando `serve.ts` passar a gravar TODOS os
+ * arquivos tocados (`arquivosAlterados()`), não só o HTML.
+ *
+ * Até lá, `findRule` (Task 3, mesmo milestone) já enxerga regras de folha
+ * `.css` externa e devolve a que vence a cascata — mas o `Editor` acumula a
+ * edição no `MagicString` daquele ARQUIVO externo, e `serve.ts` só persiste
+ * `ed.toString()`, que é sempre o HTML. Sem esta guarda, gravar a regra
+ * externa em memória e depois nunca escrevê-la no disco faz a ferramenta
+ * responder `ok` sem ter mudado nada — o pior modo de falha possível numa
+ * ferramenta cuja promessa é "o que você vê é o que foi salvo" (a mesma
+ * classe de defeito já corrigida no M1 Task 12 e no M4 inteiro).
+ *
+ * O critério é "a fonte da regra não é a fonte inline (HTML)" — não
+ * "diferente da fonte de compatibilidade" ao pé da letra: duas fontes
+ * inline (dois `<style>` no mesmo HTML) sempre compartilham o mesmo
+ * ARQUIVO, e por isso o mesmo `MagicString` em `apply.ts` (indexado por
+ * `fonte.arquivo`) — editar a segunda já funciona hoje. É só `tipo:
+ * 'arquivo'` (um `.css` de verdade) que fica pra trás.
+ */
+function recusarSeForaDoHtml(ctx: DocContext, rule: Rule): void {
+  const fonte = fonteDaRegra(ctx, rule)
+  if (fonte && fonte.tipo === 'arquivo') {
+    throw new Error(
+      `esta regra vive em ${basename(fonte.arquivo)}, e a gravação em folha externa ainda não está ligada`,
+    )
+  }
+}
+
 /** Aplica a decisão no Editor. Nunca escreve !important. */
 export function execute(ed: Editor, ctx: DocContext, req: PatchRequest, d: Decision): void {
   // Texto sai por um caminho totalmente separado do de estilo: não há
@@ -210,10 +240,12 @@ export function execute(ed: Editor, ctx: DocContext, req: PatchRequest, d: Decis
 
   switch (d.kind) {
     case 'set-value':
+      recusarSeForaDoHtml(ctx, d.rule)
       ed.setDeclValue(d.rule, req.prop, req.value)
       return
 
     case 'add-decl':
+      recusarSeForaDoHtml(ctx, d.rule)
       ed.addDecl(d.rule, req.prop, req.value)
       return
 
@@ -230,13 +262,16 @@ export function execute(ed: Editor, ctx: DocContext, req: PatchRequest, d: Decis
       const modifierSelector = `.${d.className}`
       switch (d.action.kind) {
         case 'set-value':
+          recusarSeForaDoHtml(ctx, d.action.rule)
           ed.setDeclValue(d.action.rule, req.prop, req.value)
           return
         case 'add-decl':
+          recusarSeForaDoHtml(ctx, d.action.rule)
           ed.addDecl(d.action.rule, req.prop, req.value)
           return
         case 'create-rule':
           if (d.action.anchorRule) {
+            recusarSeForaDoHtml(ctx, d.action.anchorRule)
             // Regra original existe: a modificadora entra logo DEPOIS dela —
             // é isso que garante que ela vence a cascata (mesma
             // especificidade, ordem de origem decide).
