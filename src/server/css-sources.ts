@@ -67,14 +67,28 @@ export function estaDentroDeSvg(no: NoComPai): boolean {
  * governam em qualquer largura — a mesma mentira, pelo outro lado. Enquanto o
  * carimbo não souber compor "media do <link>" com "@media de dentro da
  * folha", o honesto é não editá-la.
+ *
+ * Duas formas do mesmo item precisam de normalização antes da comparação:
+ *
+ * - `only screen` / `only all`: `only` é ruído sintático herdado do CSS2 (ele
+ *   existe só para esconder a query de navegadores antigos) e não muda NADA do
+ *   que a folha vale. `media="only screen"` é idioma comuníssimo — tema
+ *   WordPress, folha mobile antiga —, e excluí-la já era ruim; pior era a
+ *   frase que a barra mostrava junto ("não vale pra tela"), simplesmente FALSA
+ *   para ela. Numa ferramenta cuja tese é não mentir sobre o que faz, a causa
+ *   errada é o defeito.
+ *
+ * - `not print`: vale para TUDO menos impressão — inclusive a tela. Já
+ *   `not screen` e `not all` continuam de fora (o primeiro exclui a tela; o
+ *   segundo não casa com nada).
  */
 export function ehParaTela(media: string | undefined): boolean {
   if (media === undefined) return true
   return media
     .toLowerCase()
     .split(',')
-    .map(parte => parte.trim())
-    .some(parte => parte === '' || parte === 'all' || parte === 'screen')
+    .map(parte => parte.trim().replace(/\s+/g, ' ').replace(/^only /, ''))
+    .some(parte => parte === '' || parte === 'all' || parte === 'screen' || parte === 'not print')
 }
 
 export interface FonteDescoberta {
@@ -443,9 +457,14 @@ export function descobrirFontes(doc: unknown, _html: string, arquivoHtml: string
     // aponte pro mesmo arquivo e valha para a tela. Continua sendo servida ao
     // navegador (pela rota de arquivo estático, lida do disco), então a página
     // imprime igual — ela só não é editável nem entra na cascata do editor.
+    //
+    // E NÃO entra na vigilância, pelo mesmo critério escrito duas linhas
+    // acima: só se vigia o que pode mudar a cascata DA TELA. Vigiá-la fazia
+    // apagar (ou criar) o `print.css` transformar qualquer gravação numa folha
+    // de tela em `conflict` — um "o arquivo mudou, recarregue" sobre um
+    // arquivo que a decisão nem consultou.
     if (!ehParaTela(no.attribs?.media)) {
       ignoradas.push({ href, motivo: 'nao-e-para-tela' })
-      vigiadas.push({ arquivo: alvoReal, existe: true })
       continue
     }
 

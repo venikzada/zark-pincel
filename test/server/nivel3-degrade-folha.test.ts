@@ -170,22 +170,59 @@ describe('nível 3 — degradê quando a última folha não pode ancorar', () =>
   /**
    * O degradê tem limite: escrever numa folha ANTERIOR só vale enquanto a
    * regra criada continuar governando. Uma regra dentro de `@media` não ganha
-   * especificidade — se uma folha POSTERIOR declara o mesmo seletor na raiz,
-   * é ela que vence, e a nossa regra não mudaria nada na tela. Aí o honesto é
-   * o nível 4, não um `ok` invisível.
+   * especificidade — se uma folha POSTERIOR declara a MESMA PROPRIEDADE para o
+   * mesmo seletor na raiz, é ela que vence, e a nossa regra não mudaria nada
+   * na tela. Aí o honesto é o nível 4, não um `ok` invisível.
+   *
+   * O limite é por PROPRIEDADE, e os dois testes abaixo são exatamente o par
+   * que prova isso — um de cada lado da fronteira.
+   *
+   * A VERSÃO ANTERIOR DESTE TESTE CONGELAVA UMA RECUSA FALSA: ela pedia
+   * `font-size` enquanto `custom.css` declarava só `color`, e afirmava nível 4
+   * como se fosse o certo. Ninguém disputava o `font-size` — a regra criada em
+   * `components.css` governaria a ≤480px sem problema algum, e a ferramenta
+   * respondia "não consigo gravar" onde daria. Um teste que encoda o
+   * comportamento errado o mantém errado para sempre, com a suíte verde; por
+   * isso a expectativa foi corrigida em vez de o teste ser apagado.
    */
-  it('não degrada para dentro de @media quando uma folha POSTERIOR declara o seletor na raiz', () => {
-    const { html } = projeto([
+  it('degrada normalmente quando a folha POSTERIOR declara OUTRA propriedade — ninguém disputa', () => {
+    const { html, arquivo } = projeto([
       { nome: 'components.css', css: COMPONENTS },
       { nome: 'custom.css', css: '.card p { color: red; }\n' },
     ])
     const ctx = load(html)
+    const req = pedido({ media: '(max-width: 480px)', prop: 'font-size', value: '12px' })
+
+    const d = decide(ctx, req)
+    expect(d.level).toBe(3)
+
+    const ed = new Editor(ctx)
+    execute(ed, ctx, req, d)
+
+    const alterados = ed.arquivosAlterados()
+    expect([...alterados.keys()]).toEqual([arquivo('components.css')])
+    const saida = alterados.get(arquivo('components.css'))!
+    expect(saida).toContain('@media (max-width: 480px)')
+    expect(saida).toContain('font-size: 12px')
+    // e `custom.css` continua byte a byte o original
+    expect(readFileSync(arquivo('custom.css'), 'utf8')).toBe('.card p { color: red; }\n')
+  })
+
+  it('não degrada para dentro de @media quando a folha POSTERIOR declara a MESMA propriedade na raiz', () => {
+    const { html } = projeto([
+      { nome: 'components.css', css: COMPONENTS },
+      { nome: 'custom.css', css: '.card p { font-size: 14px; }\n' },
+    ])
+    const ctx = load(html)
     // `custom.css` não tem @media nenhum (não ancora bloco novo), e
-    // `components.css` perderia para o `.card p` que custom.css declara fora
-    // de @media.
+    // `components.css` perderia para o `font-size` de `.card p` que custom.css
+    // declara fora de @media — a gravação ali seria invisível na tela.
     const d = decide(ctx, pedido({ media: '(max-width: 480px)', prop: 'font-size', value: '12px' }))
 
     expect(d.level).toBe(4)
-    if (d.kind === 'inline') expect(d.reason).toContain('perderia')
+    if (d.kind === 'inline') {
+      expect(d.reason).toContain('perderia')
+      expect(d.reason).toContain('font-size')
+    }
   })
 })

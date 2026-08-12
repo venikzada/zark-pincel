@@ -95,16 +95,38 @@ function nomeDaFolha(folha: FonteCss): string {
 }
 
 /**
- * A primeira folha de ordem MAIOR que `ordemMinima` que declara `selector`
- * fora de qualquer `@media` — ou `null`. É a folha que venceria uma regra
- * criada dentro de um `@media` numa folha anterior.
+ * A primeira folha de ordem MAIOR que `ordemMinima` que declara `prop` para
+ * `selector` fora de qualquer `@media` — ou `null`. É a folha que venceria uma
+ * regra criada dentro de um `@media` numa folha anterior.
+ *
+ * A pergunta é por PROPRIEDADE, não por regra: a cascata resolve declaração a
+ * declaração, não bloco a bloco. Até esta correção bastava a folha posterior
+ * ter o MESMO SELETOR em qualquer forma para o degradê desistir — e aí
+ * `custom.css` com `.card p { color: red }` bloqueava gravar um `font-size`
+ * em `components.css` que ninguém disputava. Era recusa falsa: a ferramenta
+ * dizia "não consigo gravar" onde a gravação teria funcionado, que é o mesmo
+ * tipo de mentira que o `ok` invisível, só pelo lado de cá.
+ *
+ * BURACO CONHECIDO (não coberto aqui): só se olha para regra FORA de `@media`
+ * na folha posterior. Uma folha posterior "só com @media" que declare a mesma
+ * propriedade num breakpoint SOBREPOSTO (ex.: ela em `max-width: 600px`, nós
+ * em `max-width: 480px`) também vence dentro da faixa comum, e o degradê não
+ * enxerga. Fechar isso pede comparação de FAIXAS entre media queries, não
+ * comparação de texto — o caso de texto idêntico nem chega aqui, porque
+ * `findRule` acha a regra e `decide` para no nível 1/2 antes.
  */
-function folhaComRegraBase(ctx: DocContext, selector: string, ordemMinima: number): FonteCss | null {
+function folhaComDeclaracaoBase(
+  ctx: DocContext,
+  selector: string,
+  prop: string,
+  ordemMinima: number,
+): FonteCss | null {
   for (const f of [...ctx.fontes].sort((a, b) => a.ordem - b.ordem)) {
     if (f.ordem <= ordemMinima) continue
     let tem = false
     f.root.walkRules(r => {
-      if (isEditableRule(r) && r.selector === selector && mediaOf(r) === null) tem = true
+      if (!isEditableRule(r) || r.selector !== selector || mediaOf(r) !== null) return
+      if (r.nodes.some(n => n.type === 'decl' && n.prop === prop)) tem = true
     })
     if (tem) return f
   }
@@ -137,24 +159,28 @@ function porQueNaoRecebeRegraNova(
   ctx: DocContext,
   folha: FonteCss,
   selector: string,
+  prop: string,
   media: string | null,
 ): string | null {
   const nome = nomeDaFolha(folha)
 
   // Degradar para uma folha ANTERIOR só é honesto enquanto a regra criada ali
   // continuar governando. Uma regra dentro de `@media` NÃO ganha
-  // especificidade: se uma folha POSTERIOR declara o mesmo seletor na raiz
-  // (regra base), é ela que vence — mesma especificidade, ordem de origem
-  // decide — e a regra que acabamos de criar não muda nada na tela. Seria o
-  // `ok` invisível de novo, agora produzido pelo próprio degradê.
+  // especificidade: se uma folha POSTERIOR declara a MESMA PROPRIEDADE para o
+  // mesmo seletor na raiz, é ela que vence — mesma especificidade, ordem de
+  // origem decide — e a regra que acabamos de criar não muda nada na tela.
+  // Seria o `ok` invisível de novo, agora produzido pelo próprio degradê.
+  //
+  // Mesma propriedade, e não o mero mesmo seletor: quem disputa a cascata é a
+  // declaração (ver `folhaComDeclaracaoBase`).
   //
   // O caminho inverso (criar regra BASE numa folha anterior enquanto uma
   // posterior tem o seletor dentro de um `@media`) é o empilhamento normal do
   // responsivo: a base governa fora da condição, o `@media` dentro dela.
   if (media !== null) {
-    const posterior = folhaComRegraBase(ctx, selector, folha.ordem)
+    const posterior = folhaComDeclaracaoBase(ctx, selector, prop, folha.ordem)
     if (posterior) {
-      return `${nome} perderia para o ${selector} que ${nomeDaFolha(posterior)} declara fora de @media`
+      return `${nome} perderia para o ${prop} de ${selector} que ${nomeDaFolha(posterior)} declara fora de @media`
     }
   }
 
@@ -201,13 +227,14 @@ export type EscolhaDeFolha =
  * um erro na cara do usuário.
  *
  * Escrever na folha ANTERIOR continua correto para a cascata: a folha
- * descartada não tem regra concorrente para este seletor (é vazia, ou só tem
- * @media), então a regra criada na anterior continua vencendo todas as outras
- * que vieram antes dela.
+ * descartada não tem declaração concorrente desta `prop` para este seletor (é
+ * vazia, ou só tem @media, ou declara outras propriedades), então a regra
+ * criada na anterior continua vencendo todas as outras que vieram antes dela.
  */
 export function escolherFolhaParaRegraNova(
   ctx: DocContext,
   selector: string,
+  prop: string,
   media: string | null,
 ): EscolhaDeFolha {
   const candidatas = candidatasParaRegraNova(ctx)
@@ -215,7 +242,7 @@ export function escolherFolhaParaRegraNova(
 
   const recusas: string[] = []
   for (const folha of candidatas) {
-    const porque = porQueNaoRecebeRegraNova(ctx, folha, selector, media)
+    const porque = porQueNaoRecebeRegraNova(ctx, folha, selector, prop, media)
     if (!porque) return { ok: true, folha }
     recusas.push(porque)
   }
@@ -328,7 +355,7 @@ export function decide(ctx: DocContext, req: PatchRequest, scope: Scope = 'all')
   // nenhuma — nem a última, nem as anteriores — o fallback é o nível 4 com o
   // motivo declarado, nunca escrever em algum lugar por conveniência nem
   // estourar um erro no meio da execução.
-  const escolha = escolherFolhaParaRegraNova(ctx, req.selector, req.media)
+  const escolha = escolherFolhaParaRegraNova(ctx, req.selector, req.prop, req.media)
   if (!escolha.ok) {
     return { level: 4, kind: 'inline', reason: escolha.motivo, targets }
   }
@@ -381,7 +408,7 @@ function validarCampo(campo: 'prop' | 'value' | 'selector', texto: string): void
 function criarRegraNaPosicaoPadrao(
   ed: Editor, ctx: DocContext, media: string | null, selector: string, prop: string, value: string,
 ): void {
-  const escolha = escolherFolhaParaRegraNova(ctx, selector, media)
+  const escolha = escolherFolhaParaRegraNova(ctx, selector, prop, media)
   // `decide` já devolve nível 4 quando nenhuma folha pode receber a regra;
   // chegar aqui sem folha seria um pedido montado à mão contra um contexto
   // que a política já teria recusado.
@@ -421,12 +448,13 @@ function criarRegraNaPosicaoPadrao(
  */
 export function fonteDaEscrita(ctx: DocContext, req: PatchRequest, d: Decision): number | undefined {
   const seletorPedido = req.kind === 'style' ? req.selector : ''
+  const propPedida = req.kind === 'style' ? req.prop : ''
   switch (d.kind) {
     case 'set-value':
     case 'add-decl':
       return fonteDaRegra(ctx, d.rule)?.ordem
     case 'create-rule': {
-      const escolha = escolherFolhaParaRegraNova(ctx, seletorPedido, d.media)
+      const escolha = escolherFolhaParaRegraNova(ctx, seletorPedido, propPedida, d.media)
       return escolha.ok ? escolha.folha.ordem : undefined
     }
     case 'only-this': {
@@ -436,7 +464,7 @@ export function fonteDaEscrita(ctx: DocContext, req: PatchRequest, d: Decision):
       // (`insertRuleAfter`); sem original, na posição padrão do nível 3 — e aí
       // o seletor é o da CLASSE MODIFICADORA, não o original.
       if (acao.anchorRule) return fonteDaRegra(ctx, acao.anchorRule)?.ordem
-      const escolha = escolherFolhaParaRegraNova(ctx, `.${d.className}`, acao.media)
+      const escolha = escolherFolhaParaRegraNova(ctx, `.${d.className}`, propPedida, acao.media)
       return escolha.ok ? escolha.folha.ordem : undefined
     }
     case 'set-text':

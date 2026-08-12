@@ -85,6 +85,28 @@ describe('ehParaTela — quem vale para a tela', () => {
     expect(ehParaTela('(max-width: 600px)')).toBe(false)
     expect(ehParaTela('screen and (max-width: 600px)')).toBe(false)
   })
+
+  /**
+   * `only` é ruído sintático do CSS2 (existe só pra esconder a query de
+   * navegador antigo) e `not print` vale pra tudo menos impressão — as duas
+   * são folha de TELA. Excluí-las já era ruim; a barra ainda dizia ao usuário
+   * "não vale pra tela", que é falso pra elas. A causa errada é o defeito.
+   */
+  it('`only screen`, `only all` e `not print` são folhas de tela', () => {
+    expect(ehParaTela('only screen')).toBe(true)
+    expect(ehParaTela('ONLY  SCREEN')).toBe(true)
+    expect(ehParaTela('only all')).toBe(true)
+    expect(ehParaTela('not print')).toBe(true)
+    expect(ehParaTela('print, only screen')).toBe(true)
+  })
+
+  it('`not screen`, `not all` e `only print` continuam de fora', () => {
+    expect(ehParaTela('not screen')).toBe(false)
+    expect(ehParaTela('not all')).toBe(false)
+    expect(ehParaTela('only print')).toBe(false)
+    // e `only` não afrouxa o caso dimensional
+    expect(ehParaTela('only screen and (max-width: 600px)')).toBe(false)
+  })
 })
 
 describe('CRÍTICO 1 — <link media="print"> não é folha de edição', () => {
@@ -149,6 +171,17 @@ describe('CRÍTICO 1 — <link media="print"> não é folha de edição', () => 
     }
   })
 
+  it('media="only screen", "only all" e "not print" viram folhas normais de edição', () => {
+    for (const valor of ['only screen', 'only all', 'not print']) {
+      const { html } = projeto(valor)
+      const ctx = load(html)
+      expect(ctx.fontes, `media="${valor}"`).toHaveLength(2)
+      expect(ctx.ignoradas, `media="${valor}"`).toEqual([])
+      rmSync(dir, { recursive: true, force: true })
+      dir = ''
+    }
+  })
+
   it('<style media="print"> tem o mesmo tratamento do <link> — é a mesma pergunta', () => {
     const html = `<html><head>
 <style>.card { color: rebeccapurple; }</style>
@@ -197,6 +230,39 @@ describe('CRÍTICO 1 — ponta a ponta: a edição cai em tela.css e print.css f
     expect(r.level).toBe(1)
     expect(readFileSync(tela, 'utf8')).toContain('color: green')
     expect(readFileSync(print, 'utf8')).toBe(CSS_PRINT)
+  })
+
+  /**
+   * A folha de impressão era VIGIADA (entrava em `ctx.vigiadas` com
+   * `existe: true`), e `conferirArquivosNoDisco` transforma qualquer mudança
+   * de existência em `conflict`. Resultado: apagar o `print.css` fazia toda
+   * gravação numa folha de TELA responder "o arquivo mudou, recarregue" —
+   * sobre um arquivo que a decisão nem consultou. Isso contradizia o critério
+   * escrito no próprio código, que deixa `fora-da-pasta` e `remota` de fora da
+   * vigilância justamente por não mudarem a cascata da tela.
+   */
+  it('apagar a folha de impressão NÃO impede a gravação numa folha de tela', async () => {
+    const { html, tela, print } = projeto()
+    server = await serve({ file: html, overlayScript: '/* noop */', useGit: false })
+
+    const sha = (JSON.parse(
+      await (await fetch(`http://localhost:${server.port}/__zk/state`)).text(),
+    ) as { sha: string }).sha
+
+    rmSync(print)
+
+    const ws = await conectar()
+    const r = await trocar(ws, {
+      type: 'patch', sha,
+      req: {
+        kind: 'style', selector: '.card', prop: 'color', value: 'green',
+        media: null, targetSelector: '.card', zkId: 0,
+      },
+    })
+    ws.close()
+
+    expect(r.type).toBe('ok')
+    expect(readFileSync(tela, 'utf8')).toContain('color: green')
   })
 
   it('e a folha de impressão continua SERVIDA ao navegador — a página imprime igual', async () => {
